@@ -1,4 +1,4 @@
-# Atama
+# Atama 🧑🏻‍🦲
 
 Atama runs automation pipelines that you write in markdown. You describe the
 tasks in a markdown file, and Atama runs them. You can mix agent-based task with non-agent tasks.

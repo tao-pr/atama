@@ -733,3 +733,23 @@ fn actor_runner_runs_parallel_actions_without_progress() {
     assert_eq!(results[0], Ok("in".to_string()));
     assert!(results[1].is_err());
 }
+
+/// Runs one action and two parallel actions with `runner`, without
+/// progress.
+fn run_plain(
+    mut runner: impl ActionRunner,
+) -> (Result<String, String>, Vec<Result<String, String>>) {
+    let one = runner.run(&Actor::MockPlaceholder, "in");
+    let parallel = runner.run_parallel(&[Actor::MockPlaceholder, Actor::MockFail], "in", Some(1));
+    (one, parallel)
+}
+
+#[test]
+fn a_runner_runs_actions_without_progress_also_through_a_reference() {
+    let mut runner = ActorRunner::default();
+    for (one, parallel) in [run_plain(&mut runner), run_plain(ActorRunner::default())] {
+        assert_eq!(one, Ok("in".to_string()));
+        assert_eq!(parallel[0], Ok("in".to_string()));
+        assert_eq!(parallel[1], Err("mock failure".to_string()));
+    }
+}
