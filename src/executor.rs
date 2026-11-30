@@ -26,6 +26,7 @@ use std::thread;
 use crate::actor::Actor;
 use crate::job::{Event, Hook, Job, Task, Trigger};
 use crate::printer::{FAIL, format_hook, paint};
+use crate::progress::{ActionProgress, Progress};
 
 /// How many times a `restart` hook may restart a job before it gives up.
 pub const DEFAULT_MAX_RESTARTS: u32 = 3;
@@ -35,6 +36,38 @@ pub trait ActionRunner {
     /// Runs the action with `input`, the output of the previous action or
     /// task. Returns the action's output, or an error message if it failed.
     fn run(&mut self, action: &Actor, input: &str) -> Result<String, String>;
+
+    /// Runs the action as [`ActionRunner::run`] does, and reports its
+    /// progress, such as the steps of an agent, to `progress`. The executor
+    /// reports the start and the end of the action. The default ignores
+    /// `progress`.
+    fn run_reported(
+        &mut self,
+        action: &Actor,
+        input: &str,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
+        let _ = progress;
+        self.run(action, input)
+    }
+
+    /// Runs `actions` as [`ActionRunner::run_parallel`] does, and reports
+    /// the progress of each one to the handle at the same index of
+    /// `progress`. The executor reports the end of each action that the
+    /// runner did not end. The default reports the start of all actions,
+    /// then runs them with [`ActionRunner::run_parallel`].
+    fn run_parallel_reported(
+        &mut self,
+        actions: &[Actor],
+        input: &str,
+        max: Option<usize>,
+        progress: &[ActionProgress],
+    ) -> Vec<Result<String, String>> {
+        for handle in progress {
+            handle.start();
+        }
+        self.run_parallel(actions, input, max)
+    }
 
     /// Runs `actions` at the same time, each with `input`, and returns their
     /// results in the order of `actions`. At most `max` actions run at the
@@ -57,6 +90,25 @@ pub trait ActionRunner {
 impl<R: ActionRunner + ?Sized> ActionRunner for &mut R {
     fn run(&mut self, action: &Actor, input: &str) -> Result<String, String> {
         (**self).run(action, input)
+    }
+
+    fn run_reported(
+        &mut self,
+        action: &Actor,
+        input: &str,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
+        (**self).run_reported(action, input, progress)
+    }
+
+    fn run_parallel_reported(
+        &mut self,
+        actions: &[Actor],
+        input: &str,
+        max: Option<usize>,
+        progress: &[ActionProgress],
+    ) -> Vec<Result<String, String>> {
+        (**self).run_parallel_reported(actions, input, max, progress)
     }
 
     fn run_parallel(
@@ -85,29 +137,55 @@ impl ActorRunner {
 }
 
 impl ActorRunner {
-    fn act(&self, action: &Actor, input: &str) -> Result<String, String> {
+    fn act(
+        &self,
+        action: &Actor,
+        input: &str,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
         if self.debug {
-            action.act_with(input, Some(&mut io::stderr()))
+            action.act_reported(input, Some(&mut io::stderr()), progress)
         } else {
-            action.act(input)
+            action.act_reported(input, None, progress)
         }
     }
 }
 
 impl ActionRunner for ActorRunner {
     fn run(&mut self, action: &Actor, input: &str) -> Result<String, String> {
-        self.act(action, input)
+        self.act(action, input, &ActionProgress::disabled())
     }
 
-    /// Starts `max` threads, or one per action if `max` is `None`. Each
-    /// thread takes the next action that has not started, until none is
-    /// left, so at most `max` actions run at the same time. Waits for all
-    /// of them. A panic in an action stops the job.
+    fn run_reported(
+        &mut self,
+        action: &Actor,
+        input: &str,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
+        self.act(action, input, progress)
+    }
+
     fn run_parallel(
         &mut self,
         actions: &[Actor],
         input: &str,
         max: Option<usize>,
+    ) -> Vec<Result<String, String>> {
+        let progress = vec![ActionProgress::disabled(); actions.len()];
+        self.run_parallel_reported(actions, input, max, &progress)
+    }
+
+    /// Starts `max` threads, or one per action if `max` is `None`. Each
+    /// thread takes the next action that has not started, until none is
+    /// left, so at most `max` actions run at the same time. Waits for all
+    /// of them. A panic in an action stops the job. Each thread reports
+    /// the start and the end of its action.
+    fn run_parallel_reported(
+        &mut self,
+        actions: &[Actor],
+        input: &str,
+        max: Option<usize>,
+        progress: &[ActionProgress],
     ) -> Vec<Result<String, String>> {
         let runner = &*self;
         let workers = max.unwrap_or(actions.len()).min(actions.len());
@@ -122,7 +200,11 @@ impl ActionRunner for ActorRunner {
                         let Some(action) = actions.get(index) else {
                             break;
                         };
-                        let result = runner.act(action, input);
+                        let handle = &progress[index];
+                        crate::signals::wait_if_stopping();
+                        handle.start();
+                        let result = runner.act(action, input, handle);
+                        handle.end(result.as_ref().map(|_| ()).map_err(String::as_str));
                         *results[index]
                             .lock()
                             .expect("no thread panics with the lock") = Some(result);
@@ -219,6 +301,8 @@ pub struct Executor<'a, R, W> {
     color: bool,
     /// Returns the timestamp in front of each task line, if set.
     clock: Option<Box<dyn FnMut() -> String + 'a>>,
+    /// Receives the start and the end of each task and action.
+    progress: Progress,
 }
 
 impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
@@ -230,7 +314,15 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             max_restarts: DEFAULT_MAX_RESTARTS,
             color: false,
             clock: None,
+            progress: Progress::disabled(),
         }
+    }
+
+    /// Reports the start and the end of each task and action to
+    /// `progress`, for `atama status`. Off by default.
+    pub fn progress(mut self, progress: Progress) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Writes the text that `clock` returns, and a space, in front of each
@@ -269,6 +361,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
                 })
                 .collect();
 
+            self.progress.pass_started(restarts);
             let outcome = match self.run_pass(&mut tasks)? {
                 Pass::Completed => JobOutcome::Completed,
                 Pass::Died => JobOutcome::Died,
@@ -296,6 +389,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
                 restarts,
                 tasks,
             };
+            self.progress.finish(&report);
             let result = if report.succeeded() {
                 "succeeded"
             } else {
@@ -316,6 +410,8 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             if !should_begin(&task.begin_if, index, reports) {
                 self.log(format_args!("[{}] skipped (begin_if not met)", task.id))?;
                 reports[index].status = TaskStatus::Skipped;
+                self.report_next(reports, None);
+                self.progress.task_ended(index, TaskStatus::Skipped, 0);
                 continue;
             }
 
@@ -338,10 +434,13 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
                         reports[index].status = TaskStatus::Failed;
                     }
                 }
+                self.report_next(reports, None);
+                self.progress.task_ended(index, reports[index].status, 0);
                 continue;
             }
 
-            let (status, attempts, output) = self.run_task(task, &last_output)?;
+            self.report_next(reports, Some(index));
+            let (status, attempts, output) = self.run_task(index, task, &last_output)?;
             if task.parallel {
                 // An `actions-parallel` task passes no output on.
                 last_output.clear();
@@ -350,6 +449,8 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             }
             reports[index].status = status;
             reports[index].attempts = attempts;
+            self.report_next(reports, None);
+            self.progress.task_ended(index, status, attempts);
 
             let hook = if status == TaskStatus::Succeeded {
                 &task.if_succeed
@@ -385,6 +486,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
     /// if it succeeded.
     fn run_task(
         &mut self,
+        index: usize,
         task: &Task,
         input: &str,
     ) -> io::Result<(TaskStatus, u32, Option<String>)> {
@@ -399,11 +501,15 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             } else {
                 self.log(format_args!("[{}] retry {attempt} of {retries}", task.id))?;
             }
+            // After a signal, no new task starts, and the state does not
+            // say that it started.
+            crate::signals::wait_if_stopping();
+            self.progress.task_started(index, attempt + 1);
 
             let result = if task.parallel {
-                self.run_parallel_actions(task, input)?
+                self.run_parallel_actions(index, task, input)?
             } else {
-                self.run_actions(task, input)?
+                self.run_actions(index, task, input)?
             };
             match result {
                 Ok(output) => {
@@ -425,12 +531,26 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
     /// Each action gets the previous action's output, and the first gets
     /// `input`. Returns the last output, which is `input` if there are no
     /// actions.
-    fn run_actions(&mut self, task: &Task, input: &str) -> io::Result<Result<String, String>> {
+    fn run_actions(
+        &mut self,
+        index: usize,
+        task: &Task,
+        input: &str,
+    ) -> io::Result<Result<String, String>> {
         let mut output = input.to_string();
-        for action in &task.actions {
+        for (number, action) in task.actions.iter().enumerate() {
             let command = action.to_string();
             self.log(format_args!("[{}] $ {command}", task.id))?;
-            match self.runner.run(action, &output) {
+            crate::signals::wait_if_stopping();
+            let handle = self.progress.action(index, number);
+            handle.start();
+            let result = self.runner.run_reported(action, &output, &handle);
+            self.progress.action_ended(
+                index,
+                number,
+                result.as_ref().map(|_| ()).map_err(String::as_str),
+            );
+            match result {
                 Ok(next) => {
                     for line in next.lines() {
                         self.log(format_args!("[{}] | {line}", task.id))?;
@@ -452,6 +572,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
     /// on.
     fn run_parallel_actions(
         &mut self,
+        index: usize,
         task: &Task,
         input: &str,
     ) -> io::Result<Result<String, String>> {
@@ -463,9 +584,19 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             task.id,
             task.actions.len()
         ))?;
-        let results = self
-            .runner
-            .run_parallel(&task.actions, input, task.max_parallel);
+        let handles: Vec<ActionProgress> = (0..task.actions.len())
+            .map(|number| self.progress.action(index, number))
+            .collect();
+        let results =
+            self.runner
+                .run_parallel_reported(&task.actions, input, task.max_parallel, &handles);
+        for (number, result) in results.iter().enumerate() {
+            self.progress.action_ended(
+                index,
+                number,
+                result.as_ref().map(|_| ()).map_err(String::as_str),
+            );
+        }
         let mut errors = Vec::new();
         for (action, result) in task.actions.iter().zip(results) {
             let command = action.to_string();
@@ -490,6 +621,13 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
         }
     }
 
+    /// Sets the pending tasks that can still run, for the next report.
+    /// `running` is the index of the task that runs now, if one runs.
+    fn report_next(&self, reports: &[TaskReport], running: Option<usize>) {
+        self.progress
+            .set_next(next_tasks(self.job, reports, running));
+    }
+
     /// Writes one line of a task, after the timestamp if timestamps are on.
     fn log(&mut self, line: impl fmt::Display) -> io::Result<()> {
         match self.clock.as_mut().map(|clock| clock()) {
@@ -511,6 +649,44 @@ fn should_begin(trigger: &Trigger, index: usize, reports: &[TaskReport]) -> bool
             .find(|report| report.id == *id)
             .is_some_and(|report| event_happened(report.status, *on)),
     }
+}
+
+/// The IDs of the tasks that did not run yet in this pass, and whose
+/// `begin_if` condition can still be met. `running` is the index of the
+/// task that runs now, if one runs. Its result is not known, so each
+/// condition on it can still be met.
+///
+/// A task that did not run yet and cannot run is skipped later. So a
+/// condition on it is never met.
+pub fn next_tasks(job: &Job, reports: &[TaskReport], running: Option<usize>) -> Vec<String> {
+    let mut may_run = vec![false; job.tasks.len()];
+    let can_happen = |may_run: &[bool], index: usize, event: Event| {
+        if Some(index) == running {
+            return true;
+        }
+        match reports[index].status {
+            TaskStatus::NotRun => may_run[index],
+            status => event_happened(status, event),
+        }
+    };
+    for (index, task) in job.tasks.iter().enumerate() {
+        if Some(index) == running || reports[index].status != TaskStatus::NotRun {
+            continue;
+        }
+        may_run[index] = match &task.begin_if {
+            Trigger::PrevTask(event) => index == 0 || can_happen(&may_run, index - 1, *event),
+            Trigger::Task { id, on } => job.tasks[..index]
+                .iter()
+                .position(|other| other.id == *id)
+                .is_some_and(|other| can_happen(&may_run, other, *on)),
+        };
+    }
+    job.tasks
+        .iter()
+        .zip(may_run)
+        .filter(|(_, may_run)| *may_run)
+        .map(|(task, _)| task.id.clone())
+        .collect()
 }
 
 fn event_happened(status: TaskStatus, event: Event) -> bool {

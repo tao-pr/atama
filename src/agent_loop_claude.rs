@@ -24,8 +24,6 @@
 //!   `.atama/claude-lock.json`.
 //! - [`run`] has [`ClaudeAgentRun`], one run of an action: the session,
 //!   its events, the tool calls and the reply.
-//!
-//! `PLAN-claude-agent.md` describes the plan of the agent type.
 
 pub mod api;
 pub mod custom_tools;

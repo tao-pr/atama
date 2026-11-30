@@ -207,8 +207,7 @@ impl ClaudeAgentConfig {
     /// - `env` returns the value of an environment variable.
     ///
     /// Fails if an option is unknown, empty, set twice or invalid, a rule
-    /// between the options is broken (see `PLAN-claude-agent.md`, section
-    /// 4.3), the profile or the block is not the one that the options name,
+    /// between the options is broken, the profile or the block is not the one that the options name,
     /// the profile sets `thinking=` or has no `api_key=`, or the variable of
     /// the API key is not set.
     pub fn from_params(

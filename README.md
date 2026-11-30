@@ -1,7 +1,6 @@
-# Atama
+# Atama 🧑🏻‍🦲
 
-Atama runs automation pipelines that you write in markdown. You describe the
-tasks in a markdown file, and Atama runs them. You can mix agent-based task with non-agent tasks.
+Atama runs automation pipelines that you write in markdown. Mixing scripts, api calls, simple agent, autonomous loop, local agent, together in the same job with ease. Your work flow, your control, like human.
 
 ## Pipeline format (markdown)
 
@@ -18,7 +17,7 @@ description of the pipeline
 description
 
 - begin_if: <trigger condition>
-- skip_if: exist(<file>)
+- skip_if: exist(<output_file>)
 - actions:
   - action1
   - action2
@@ -47,31 +46,47 @@ must be unique.
 
 ## Basic Example Markdown Jobs
 
-- [`tests/fixtures/example_job.md`](tests/fixtures/example_job.md): a full job.
-- [`jobs/sample_api_calls.md`](jobs/sample_api_calls.md): every action type.
-- [`jobs/sample_agents.md`](jobs/sample_agents.md): a `websearch` action and a `summarizer` agent.
-- [`jobs/sample_foreach.md`](jobs/sample_foreach.md): the `foreach` prefix.
-- [`jobs/sample_agent_with_structured_output.md`](jobs/sample_agent_with_structured_output.md): an agent with
-  `output_schema=`.
-- [`jobs/sample_coder.md`](jobs/sample_coder.md): a `coder` agent that writes a Python program, and
-  a `summarizer` agent that explains it.
-- [`jobs/sample_autonomous.md`](jobs/sample_autonomous.md): an `autonomous` agent that works until a
-  check script accepts its report.
-- [`jobs/sample_claude_agent.md`](jobs/sample_claude_agent.md): a `websearch` action finds the last
-  Premier League results, and two `claude-agent` steps read only the search results. One lists the
-  matches as JSON, and one writes the form of each winner in Markdown. Needs `TAVILY_API_KEY` and
-  `CLAUDE_API_KEY`.
-- [`jobs/sample_approval.md`](jobs/sample_approval.md): a `websearch` action downloads search results,
-  and a `coder` agent and a `claude-agent` step change the file. Each change waits for your approval
-  on the terminal (`autonomy=ask_if_risky`, `on_ask=prompt`). Needs `TAVILY_API_KEY` and
-  `CLAUDE_API_KEY`.
+See a collection of example jobs showcasing Atama features in `./jobs`.
 
-The sample jobs call helper scripts in `jobs/scripts/`.
-`tests/sample_scripts.rs` tests them.
+````markdown
+```config
+local: model=qwen3.5:0.8b, base_url=http://localhost:11434/v1
+cloud: model=gpt-5, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY
+```
+
+# Research and build
+
+## Check API
+
+- actions:
+  - bash curl -fsS https://api.example.com/health
+
+## Research
+
+- actions:
+  - websearch topic="Rust CLI argument parsing libraries" max_results=5
+  - agent:summarizer
+    - model=local
+    - max_output=10 sentences
+
+## Build
+
+- actions:
+  - agent:autonomous
+    - model=cloud
+    - task=Build a demo CLI with the best library from the research.
+    - success_check=cargo test
+    - max_iterations=10
+    - max_time=2h
+````
 
 ## Advanced Example Markdown Jobs
 
-- [`jobs/auto_model_research.md`](jobs/auto_model_research.md): research the frontier models of OpenAI, Hugging Face, Anthropic, Grok, Gemini, Nemotron, DeepSeek, Kimi and Mistral, and small GGUF models for Ollama on a CPU. The research is about tool calls, structured input and output, and text analysis. Needs Ollama with `local-spark2`, `OPENAI_API_KEY` for `openai-luna`, `TAVILY_API_KEY` and `jq`. The job can run on a CPU machine with Ollama.
+Following is more advanced agent workflows.
+
+- [**jobs/auto_model_research.md**](jobs/auto_model_research.md): research how frontier models and
+  small GGUF models for Ollama handle tool calls, structured output and text analysis. Runs on a
+  CPU machine. Needs Ollama with `local-spark2`, `OPENAI_API_KEY`, `TAVILY_API_KEY` and `jq`.
 
 ## Actions
 
@@ -94,16 +109,14 @@ for each option:
     - task=Fix the failing test.
 ```
 
-Each action takes input from previous task/action, passes out its output to the next.
-
-See [ACTIONS.md](ACTIONS.md) for full reference of all actions and parameters.
+Each action gets the output of the previous action or task as its input.
+[ACTIONS.md](ACTIONS.md) describes all actions and their parameters.
 
 ### `actions-parallel`
 
 Use `- actions-parallel:` in place of `- actions:` to run the actions of a
-task at the same time. Each action gets the same input from the previous
-task. Atama does not pass the outputs of the parallel actions to the next
-task, so the next task gets an empty input.
+task at the same time. Each action gets the input of the task. The next
+task gets an empty input.
 
 ```markdown
 ## Notify
@@ -113,18 +126,16 @@ task, so the next task gets an empty input.
   - api_call POST https://example.com/hook
 ```
 
-`- actions-parallel:max=2` runs at most 2 actions at the same time. The
-others wait until an action finishes. Without `max=`, all actions run at the
-same time.
-
-The log shows each action and its output in the order of the task, after
-all actions finish. If an action fails, the task fails with the errors of
-all failed actions. A retry runs all actions again.
+`- actions-parallel:max=2` runs at most 2 actions at the same time. Without
+`max=`, all actions start together. After all actions finish, the log shows
+them in the order of the task. If an action fails, the task fails with the
+errors of all failed actions, and a retry runs all actions again.
 
 ## Triggers and hooks
 
 Tasks run in sequence by default. A `begin_if` condition makes a task wait
-for another task, or run in parallel with it:
+for another task, or run in parallel with it. Atama makes a graph of the
+tasks from these conditions:
 
 - prev task succeed (default)
 - prev task fail
@@ -143,11 +154,9 @@ The `if_fail` and `if_succeed` hooks run when a task finishes:
 - `write_file(...)`: write the output to a file.
 - `write_error_file(...)`: write stderr to a file.
 
-Atama makes a graph of the tasks from their `begin_if` conditions.
-
-`skip_if: exist(<file>)` is optional. If the file exists, the task does not
-run. The task succeeds, and the content of the file is its output.
-`skip_if: exists-nonempty(<file>)` also needs the file to not be empty.
+If the file of `skip_if: exist(<file>)` exists, the task does not run. It
+succeeds with the content of the file as its output. `exists-nonempty(<file>)`
+also needs a file that is not empty.
 
 ## Agents
 
@@ -156,66 +165,49 @@ agent types:
 
 - `coder` runs bash commands to do a task.
 - `summarizer` summarizes its input. It has no tools.
-- `autonomous` works in iterations until its success checks pass. A check
-  is a bash command, criteria for a judge model, or both. Limits on
-  iterations, steps, tokens and time stop the run. Guardrails tell the agent
-  what it must not do, and a judge can block a tool call that breaks them.
-  Protected paths (`protect=`) are paths that the agent cannot write. Atama
-  enforces them without a model, with the
-  [macOS sandbox](ACTIONS.md#protected-paths) for `bash`.
+- `autonomous` works in iterations until its success checks pass: a bash
+  command, criteria for a judge model, or both. Limits on iterations,
+  steps, tokens and time stop the run. A judge can block a tool call that
+  breaks the guardrails. `protect=` names paths that the agent cannot
+  write, enforced by the [macOS sandbox](ACTIONS.md#protected-paths).
 
-[ACTIONS.md](ACTIONS.md#agenttype) describes the options of each agent.
-[TOOLS.md](TOOLS.md) lists the tools that each agent can call, and tells
-which tools Atama runs on this machine and which tools the model provider
-runs. A
-```` ```budget:<name> ```` block can hold the general limits and tools of
-an `autonomous` agent, so that many actions can use them (see
-[Budget blocks](ACTIONS.md#budget-blocks)). This section describes
-the parts of the job file that agents use.
+[ACTIONS.md](ACTIONS.md#agenttype) describes the options of each agent, and
+[TOOLS.md](TOOLS.md) lists their tools. A ```` ```budget:<name> ```` block
+shares limits and tools between `autonomous` actions (see
+[Budget blocks](ACTIONS.md#budget-blocks)).
 
-If you use `agent:coder` or `agent:autonomous`, the model can run any
-command with your permissions. Use them only in a directory and with a
-model that you trust. To approve each command before it runs, add
-`autonomy=ask_if_risky` to the action (see
-[Approval of the tool calls](ACTIONS.md#approval-of-the-tool-calls)).
+With `agent:coder` or `agent:autonomous`, the model can run any command with
+your permissions. Use them only in a directory and with a model that you
+trust. To approve each command before it runs, add `autonomy=ask_if_risky`
+(see [Approval of the tool calls](ACTIONS.md#approval-of-the-tool-calls)).
 
 ### Three kinds of agent tasks
 
-Atama supports three kinds of agent tasks. Each kind needs a model profile
-(see "Model profiles" below).
+Each kind needs a model profile (see "Model profiles" below).
 
 1. A specific agent task (`agent:coder`, `agent:summarizer`) does one task
-   in one attempt. Atama runs the loop: it sends the conversation to an
-   OpenAI compatible `/chat/completions` endpoint, and runs the tool calls
-   of the model. It works with OpenAI, Ollama, vLLM and other servers.
+   in one attempt. Atama runs the loop with an OpenAI compatible
+   `/chat/completions` endpoint, for example OpenAI, Ollama or vLLM.
 
    ```config
    local-qwen: model=qwen3.5:0.8b, base_url=http://localhost:11434/v1
    ```
 
-2. An autonomous agent task (`agent:autonomous`) uses the same endpoint and
-   the same loop. It works in iterations until its success checks pass, in
-   the limits of its budget.
+2. An autonomous agent task (`agent:autonomous`) uses the same loop, in
+   iterations, until its success checks pass or its budget is used.
 
    ```config
    gpt: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY, thinking=false
    ```
 
-3. A Claude agent task (`agent:claude-agent`) runs a Claude Managed Agent
-   with the Anthropic Managed Agents API, not with `/chat/completions`.
-   Anthropic runs the loop. The native tools of Claude, such as
-   `web_search`, run in the cloud, and the local tools of Atama run on your
-   machine. `effort=` sets how much the model thinks. The other agents
-   ignore `effort=`, and Atama warns in red if they get it. The options are
-   in [ACTIONS.md](ACTIONS.md#agentclaude-agent), and the design is in
-   [PLAN-claude-agent.md](PLAN-claude-agent.md).
+3. A Claude agent task (`agent:claude-agent`) runs a Claude Managed Agent,
+   and Anthropic runs the loop. Native tools of Claude, such as
+   `web_search`, run in the cloud. Local tools of Atama run on your machine.
+   See [ACTIONS.md](ACTIONS.md#agentclaude-agent) for the options.
 
    ```config
    claude: model=claude-opus-5-5, base_url=https://api.anthropic.com/v1, api_key=CLAUDE_API_KEY, effort=high
    ```
-
-The job file never holds an API key. `api_key=` names the environment
-variable that holds it.
 
 ### Model profiles
 
@@ -231,36 +223,30 @@ on one line of the `config` block:
   You must set it.
 - `base_url=<url>`: the server URL, as in `http://localhost:11434/v1`. You
   must set it.
-- `api_key=<ENV_VAR>`: the environment variable with the API key. Leave it
-  out for a server without a key, such as Ollama.
-- `token_budget=<n>`: the most tokens that one run of an agent can use.
-  An `_` between two digits separates groups of digits, as in `100_000`.
-  Leave it out for no limit. See "Token budget" below.
-- `thinking=false`: send `"reasoning_effort": "none"` for each action that
-  uses the profile. Use it for a model such as `gpt-6-luna`, which takes
-  tools only without reasoning. A `thinking=` option of the action replaces it.
-- `effort=<level>`: the effort of a Claude model, `low`, `medium`, `high`,
-  `xhigh` or `max`. Only `agent:claude-agent` uses it.
+- `api_key=<ENV_VAR>`: the environment variable with the API key. The job
+  file never holds the key. Leave it out for a server without a key, such
+  as Ollama.
+- `token_budget=<n>`: the most tokens that one run of an agent can use, as
+  in `100_000`. Leave it out for no limit.
+- `thinking=false`: send `"reasoning_effort": "none"`. Use it for a model
+  such as `gpt-6-luna`, which takes tools only without reasoning.
+- `effort=<level>`: `low`, `medium`, `high`, `xhigh` or `max`. Only
+  `agent:claude-agent` uses it. Other agents ignore it with a warning.
 
-The job file never holds the key. If the variable is not set, the action
-fails before it asks the model. If a profile is invalid or unknown, the job
-does not start.
+An option of the action replaces the value of the profile. If the key
+variable is not set, the action fails. If a profile is invalid or unknown,
+the job does not start.
 
 ### Token budget (optional)
 
-A token budget limits the tokens that one run of an agent uses. Set it on a
-model profile with `token_budget=<n>`, or on one action with the option
-`- token_budget=50000` in the list of the action. The value of the action
-replaces the value of the profile.
+Set `token_budget=<n>` on a model profile or on one action. Atama adds up
+`usage.total_tokens` from each response. Each request sends the whole
+conversation, so each step costs more than the step before it.
 
-Atama adds up `usage.total_tokens` from each response of the server. Each
-request sends the whole conversation, so each step costs more than the step
-before it. Atama does not send a new request after the run used the budget,
-and the action fails. A run can go over the budget by the tokens of its
-last step. If that step gives the final reply, the action succeeds.
-
-If a budget is set and the server sends no `usage` in its response, the
-action fails.
+When the run used the budget, Atama sends no new request, and the action
+fails. The last step can go over the budget, and if it gives the final
+reply, the action succeeds. If a budget is set and the server sends no
+`usage`, the action fails.
 
 ### Output schemas (optional)
 
@@ -296,29 +282,24 @@ A schema block comes before the `# <name>` heading. Its fence is
     - output_schema=article
 ````
 
-The job does not start if a block is not a valid JSON schema, if a name is
-used twice, or if an action names an unknown schema. Atama reads a schema
-file when the action starts, so an earlier task can write it. A schema
-cannot use a `$ref` to a URL.
+The job does not start if a block is invalid, a name is used twice, or an
+action names an unknown schema. Atama reads a schema file when the action
+starts, so an earlier task can write it. A `$ref` to a URL is not allowed.
 
-Atama sends the schema in `response_format` and in the system prompt. It
-also checks each reply, because some servers ignore `response_format`. If a
-reply does not match, the model gets the errors and tries again, up to
-`max_steps` replies.
+Atama sends the schema in `response_format` and in the system prompt, and
+makes sure that each reply matches it. If a reply does not match, the model
+gets the errors and tries again, up to `max_steps` replies.
 
 ### Debug output
 
-Add `--debug` to see what an agent does. Atama writes the configuration,
-each request, each reply and each tool call to stderr, as pretty JSON. It
-never writes the API key.
-
-Each block starts with a line such as
+Add `--debug` to write the configuration, each request, reply and tool call
+of an agent to stderr, as pretty JSON, without the API key. Each block
+starts with a line such as
 `=== agent:coder step 1: tool call 1 of 2: bash (id call-1) ===`. To save
-the debug output in a file, add `2> debug.log`.
+it in a file, add `2> debug.log`.
 
-For an `agent:claude-agent` action, `--debug` also writes the link of the
-session in the Claude Console, as a line that starts with `console`. This
-is the only way to get the link. Without `--debug`, Atama does not show it.
+For `agent:claude-agent`, only `--debug` shows the link of the session in
+the Claude Console, on a line that starts with `console`.
 
 ## Building
 
@@ -352,9 +333,14 @@ cargo run -- --dry-run jobs/sample_api_calls.md
 # Also print what each agent sends to its model and gets back (to stderr)
 cargo run -- --debug jobs/sample_agents.md
 
+# The same as `atama <file>`
+cargo run -- run jobs/sample_foreach.md
+
 # Show usage
 cargo run -- --help
 ```
+
+A job file named `run`, `status` or `help` needs a path, as in `./run`.
 
 Atama runs the actions in the directory where you start it. The log shows
 each action with `$` and each output line with `|`:
@@ -368,9 +354,9 @@ each action with `$` and each output line with `|`:
 ### Dry run
 
 `--dry-run` parses the job, reports errors with their line numbers, and
-logs each action without running it. Every action succeeds and passes its
-input on, so `if_fail` hooks and failure triggers do not run. A dry run
-needs no server and does not change files.
+logs each action without running it. Every action succeeds, so `if_fail`
+hooks and failure triggers do not run. It needs no server and changes no
+files.
 
 ```sh
 cargo run -- --dry-run jobs/sample_api_calls.md
@@ -378,6 +364,109 @@ cargo run -- --dry-run jobs/sample_api_calls.md
 # Or with a built binary
 ./target/release/atama --dry-run jobs/sample_api_calls.md
 ```
+
+### Progress of a running job
+
+Each run of a job writes its state to `.atama/runs/<run-id>/` in the
+working directory. The run ID is the start time and the process ID, as in
+`20261130-214345-71088`. A dry run writes nothing.
+
+To see the progress, run `atama status` in the same directory, for example
+in a second terminal:
+
+```sh
+atama status                   # the state of the newest run, as JSON
+atama status --tree            # the same state as a tree, in color on a terminal
+atama status --tree --watch    # print the tree again every 2 seconds, until the run ends
+atama status --run <id>        # the state of one run
+atama status --list            # one line for each run, oldest first
+```
+
+`--interval <seconds>` changes the time between two prints of `--watch`.
+On a terminal, `--watch` clears the screen before each print. The tree
+shows the actions of a running or failed task, and the progress of each
+running agent:
+
+```text
+Agent demo  running  5s  (run 20261130-221559-22688)
+├── ✓ Prepare  0s
+├── ▶ Inspect  5s
+│   └── ▶ agent:coder (mock)  5s
+│         step 3/8  tools 2 (last: bash)
+│         tokens 3.6k/50k  context 190/4.0k (5%)
+└── ○ Report  next
+```
+
+The colors of the tree:
+
+- 🟢 Green: succeeded (`✓`).
+- 🟡 Yellow: running (`▶`), and a context use of 80% or more of `max_context=`.
+- 🔴 Red: failed (`✗`), a job that died, stopped or is stale, and the error of an action.
+- ⚪ Gray: pending (`○`), skipped (`-`) or not run (`·`).
+
+`NO_COLOR` turns the colors off. If `LC_ALL`, `LC_CTYPE` or `LANG`
+does not name UTF-8, the tree uses ASCII characters only.
+
+The JSON has the job, its tasks, and the actions of each task. Each item
+has a `status`, a start time, an end time and `elapsed_s`. `next` lists the
+pending tasks whose `begin_if` can still be true. A shortened example:
+
+```json
+{
+  "run_id": "20261130-214345-71088",
+  "job": "Foreach sample",
+  "status": "running",
+  "elapsed_s": 1,
+  "tasks": [
+    { "id": "Prepare", "status": "succeeded", "attempts": 1, "elapsed_s": 0, "actions": ["..."] },
+    {
+      "id": "Describe each item",
+      "status": "running",
+      "attempts": 1,
+      "elapsed_s": 1,
+      "actions": [
+        { "index": 0, "action": "bash sleep 4", "status": "running", "elapsed_s": 1 },
+        { "index": 1, "action": "foreach bash awk ...", "status": "pending", "elapsed_s": null }
+      ]
+    },
+    { "id": "Save results", "status": "pending", "attempts": 0, "elapsed_s": null, "actions": ["..."] }
+  ],
+  "next": ["Save results"]
+}
+```
+
+A job has the status `running`, `succeeded`, `failed`, `died` (a `die`
+hook), `stopped` (a signal) or `stale`. `stale` means that the state says
+`running`, but its process does not exist, for example after `kill -9`. A
+task or an action has the status `pending`, `running`, `succeeded`,
+`failed`, `skipped` or `not_run`. A failed action has its `error`.
+
+An agent action also has an `agent` object. Each field that the agent type
+does not use is `null`:
+
+- `agent` and `profile`: the agent type and the name of the model profile.
+- `step` and `max_steps`, `iteration` and `max_iterations` (`autonomous`),
+  `turn` and `max_turns` (`claude-agent`).
+- `tokens` and `token_budget`: the tokens that the run used, and its limit.
+- `context_tokens` and `context_limit`: the estimated tokens of the
+  conversation, and `max_context=`. `compactions` counts the summaries of
+  the context.
+- `tool_calls` and `last_tool`.
+- `last_check`: the last failure of a success check or of the output
+  schema, on one line.
+- `time_limit_s`: `max_time=` in seconds. `session`: the session of a
+  `claude-agent` action.
+
+Atama writes the agent fields at most every 0.5 seconds. A compaction or a
+failed check writes at once.
+
+`atama status` exits with 0 for a running or succeeded job, 1 for another
+job, and 2 if it finds no run.
+
+Each run also writes `events.jsonl`, with one JSON line and a timestamp
+for each change. The agent events are `compacted` and `check_failed`. Atama keeps the 20 newest runs. To keep another number,
+add `--keep-runs <n>` to the job command. To use another state directory,
+set `ATAMA_STATE_DIR`, for both the job and `atama status`.
 
 ## Mock Server
 
