@@ -617,8 +617,7 @@ agent and the environment once, and keeps their IDs in
 `.atama/claude-lock.json`. Then it starts a session, sends the task and the
 input, runs the local tools that the agent calls, and answers each native
 tool call that waits for approval. The output is the last message of the
-agent. See [PLAN-claude-agent.md](PLAN-claude-agent.md) for the options and
-the rules between them.
+agent.
 
 `success_check=<command>` is a bash command that Atama runs on the local
 machine at the end of each turn of the agent. Exit status 0 means that the

@@ -565,8 +565,7 @@ invalid option stops the job before it starts.
 `src/agent_loop_claude.rs` is the start of the `claude-agent` agent type.
 It runs a Claude Managed Agent with the Managed Agents API (`/v1/agents`,
 `/v1/environments`, `/v1/sessions`), not with `/chat/completions`. It does
-not change the OpenAI compatible loop. `PLAN-claude-agent.md` has the plan
-and the status of each phase. A job file can have an `agent:claude-agent`
+not change the OpenAI compatible loop. A job file can have an `agent:claude-agent`
 action, and `ClaudeAgentRun` (`src/agent_loop_claude/run.rs`) runs it.
 
 The modules are:
