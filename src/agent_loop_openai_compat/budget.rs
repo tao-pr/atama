@@ -164,6 +164,11 @@ impl RunBudget {
         self.iterations
     }
 
+    /// The tokens that the run used.
+    pub fn tokens(&self) -> u64 {
+        self.tokens
+    }
+
     /// The tokens that the run used, and the token budget, if a budget is
     /// set.
     pub fn token_usage(&self) -> Option<(u64, u64)> {

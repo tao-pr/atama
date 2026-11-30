@@ -35,6 +35,7 @@ use crate::agent_loop_openai_compat::checks::CommandCheck;
 use crate::agent_loop_openai_compat::judge::JudgeApprover;
 use crate::agent_loop_openai_compat::openai::OpenAiClient;
 use crate::profile::ModelProfile;
+use crate::progress::ActionProgress;
 use crate::protect::Protect;
 use crate::schema::{self, OutputSchema};
 use crate::tools::{Approver, DenyApprover, PromptApprover};
@@ -83,6 +84,8 @@ pub struct ClaudeAgentRun<'a> {
     /// `agent:claude-agent (<profile>)`, for the errors and the debug
     /// output.
     label: String,
+    /// Gets the progress of the run, for `atama status`.
+    progress: ActionProgress,
 }
 
 impl<'a> ClaudeAgentRun<'a> {
@@ -103,7 +106,16 @@ impl<'a> ClaudeAgentRun<'a> {
             judge_client: None,
             judge_tokens: Rc::new(Cell::new(0)),
             label: CLAUDE_AGENT.to_string(),
+            progress: ActionProgress::disabled(),
         }
+    }
+
+    /// Reports the session, the turns, the tokens, the tool calls and the
+    /// check failures of the run to `progress` (see
+    /// [`crate::progress::AgentState`]).
+    pub fn progress(mut self, progress: ActionProgress) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Uses `api` instead of an [`HttpAgentsApi`] for the profile.
@@ -281,6 +293,15 @@ impl<'a> ClaudeAgentRun<'a> {
         };
         let api = api.as_mut();
         let session = self.start_session(api, config)?;
+        self.progress.agent(|agent| {
+            agent.agent = "claude-agent".to_string();
+            agent.profile = Some(config.profile.clone());
+            agent.turn = Some(1);
+            agent.max_turns = Some(config.max_turns);
+            agent.token_budget = config.token_budget;
+            agent.time_limit_s = Some(config.max_time.as_secs());
+            agent.session = Some(session.clone());
+        });
         // The stream must be open before the first message, because it
         // gives only the events after it opens.
         let receiver = open_stream_for(api, &session)?;
@@ -328,6 +349,14 @@ impl<'a> ClaudeAgentRun<'a> {
                     format_duration(config.max_time),
                     describe(&event)
                 ));
+                if let SessionEvent::AgentToolUse { name, .. }
+                | SessionEvent::CustomToolUse { name, .. } = &event
+                {
+                    self.progress.agent(|agent| {
+                        agent.tool_calls += 1;
+                        agent.last_tool = Some(name.clone());
+                    });
+                }
                 match event {
                     SessionEvent::AgentMessage { text, .. } => run.last_reply = Some(text),
                     SessionEvent::CustomToolUse { id, name, input } => {
@@ -383,6 +412,8 @@ impl<'a> ClaudeAgentRun<'a> {
                     }
                     SessionEvent::Usage { usage, .. } => {
                         run.tokens = usage.total_tokens();
+                        let tokens = run.tokens + self.judge_tokens.get();
+                        self.progress.agent(|agent| agent.tokens = tokens);
                         self.check_tokens(api, &run, config)?;
                     }
                     SessionEvent::Error { message, .. } => run.last_error = Some(message),
@@ -400,6 +431,11 @@ impl<'a> ClaudeAgentRun<'a> {
                                 Ok(output) => return Ok(output),
                                 Err(retry) => retry,
                             };
+                            self.progress.agent_event(
+                                "check_failed",
+                                json!({"check": retry.failure, "error": retry.error}),
+                                |agent| agent.set_last_check(&retry.error),
+                            );
                             if run.turns >= config.max_turns {
                                 return Err(format!(
                                     "{} after {} turns: {}",
@@ -409,6 +445,8 @@ impl<'a> ClaudeAgentRun<'a> {
                             message = retry.message;
                             api.send_events(&run.id, &[user_message(&message)])?;
                             run.turns += 1;
+                            let turn = run.turns;
+                            self.progress.agent(|agent| agent.turn = Some(turn));
                         }
                         IdleStop::RetriesExhausted => {
                             return Err(run.failure("failed after its retries"));

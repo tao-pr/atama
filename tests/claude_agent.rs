@@ -1160,3 +1160,59 @@ fn the_judge_uses_the_profile_of_judge_model() {
         assert!(api.requests().is_empty());
     }
 }
+
+#[test]
+fn reports_the_session_turns_tokens_tools_and_checks() {
+    use atama::progress::{EVENTS_FILE, STATE_FILE};
+    use atama::{Progress, parse_job};
+
+    let dir = lock_path("progress-runs").parent().unwrap().join("runs");
+    let job = parse_job("# Job\n## Ask\n- actions:\n  - mock\n").unwrap();
+    let progress = Progress::start(&dir, &job, "job.md", 20).unwrap();
+    progress.pass_started(0);
+    progress.task_started(0, 1);
+    let action = progress.action(0, 0);
+    action.start();
+
+    let (command, _) = counting_check("progress-check", 2);
+    let api = MockApi::with_streams(vec![vec![
+        event(
+            json!({"type": "agent.custom_tool_use", "id": "t1", "name": "local_echo", "input": {"text": "hi"}}),
+        ),
+        event(
+            json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60, "output_tokens": 40}}),
+        ),
+        message("m1", "First try."),
+        idle("i1", "end_turn"),
+        message("m2", "Second try."),
+        idle("i2", "end_turn"),
+    ]]);
+    let option = format!("success_check={command}");
+    let (tools, _) = echo();
+    let output = run_with(
+        "progress",
+        &api,
+        &["task=Work.", &option, "max_turns=3"],
+        "",
+        |run| run.with_tools(tools).progress(action),
+    )
+    .unwrap();
+    assert_eq!(output, "Second try.");
+
+    progress.flush();
+    let path = progress.dir().unwrap().join(STATE_FILE);
+    let state: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let agent = &state["tasks"][0]["actions"][0]["agent"];
+    assert_eq!(agent["agent"], "claude-agent");
+    assert_eq!(agent["profile"], "claude");
+    assert_eq!(agent["session"], "sesn_1");
+    assert_eq!(agent["turn"], 2);
+    assert_eq!(agent["max_turns"], 3);
+    assert_eq!(agent["tokens"], 100);
+    assert_eq!(agent["tool_calls"], 1);
+    assert_eq!(agent["last_tool"], "local_echo");
+    assert_eq!(agent["last_check"], "exit status: 1 / run 1");
+    let events = fs::read_to_string(progress.dir().unwrap().join(EVENTS_FILE)).unwrap();
+    assert_eq!(events.matches("\"check_failed\"").count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -618,6 +618,84 @@ Tests are in `tests/claude_api.rs`, `tests/claude_sse.rs`,
 `tests/claude_lock.rs`. Tests of a whole run are in `tests/claude_agent.rs`, with a mock `AgentsApi` and scripted streams. Tests of `approval.rs` are in `tests/tools.rs`. Tests must not call the real API. Use a local
 mock server, as `tests/claude_api.rs` does, or a mock `AgentsApi`.
 
+## Progress
+
+`src/progress.rs` records the progress of each job run, for the
+`atama status` command. `PLAN-long-loop.md` has the plan. Phases 1 and 2
+are done: tasks, actions, the progress of agents, and the tree view.
+
+The CLI in `src/main.rs` has two subcommands. `atama run <file>` runs a
+job, and `atama <file>` does the same (`args_conflicts_with_subcommands`
+of clap). `atama status` prints the state of a run.
+
+A run that is not a dry run calls `Progress::start`. It makes the
+directory `<state dir>/<run id>/`. The state directory is
+`ATAMA_STATE_DIR`, else `.atama/runs` (`progress::state_dir`). The run ID
+is `<yyyymmdd-hhmmss>-<pid>`, with `-2`, `-3` and so on if the directory
+exists. `progress::prune` then removes the oldest runs, so that
+`--keep-runs` runs stay (default `DEFAULT_KEEP_RUNS`, 20). It never
+removes a running run whose process exists. If Atama cannot make the
+directory, `main` prints a warning, and the job runs with
+`Progress::disabled`.
+
+`Executor::progress` gives the handle to the executor. The executor reports
+each pass, each task start and end, and each action start and end. Before
+each report, it sets `next` with `executor::next_tasks`: the tasks that did
+not run yet and whose `begin_if` can still be true.
+
+`Progress::action` makes an `ActionProgress`, the handle of one action.
+The executor gives it to the runner with `ActionRunner::run_reported` and
+`ActionRunner::run_parallel_reported`. Their defaults ignore it, so a test
+runner needs only `run`. `ActorRunner` passes it to `Actor::act_reported`,
+which gives it to `AgentToolLoop::progress`, `ClaudeAgentRun::progress`
+and each run of a `foreach`. For parallel actions, each thread of
+`ActorRunner` reports the start and the end of its own action.
+`Progress::action_ended` changes nothing for an action that does not run,
+so the executor can report the end again without harm.
+
+An agent reports an `AgentState` with `ActionProgress::agent`: its step,
+iteration or turn, tokens, estimated context, tool calls, last check
+failure, time limit and session. These reports only change the state and
+wake the writer thread (`spawn_writer`). The thread writes the state at
+most every `WRITE_INTERVAL` (500 ms), so the agent never waits for the
+disk. It holds a `Weak` reference, and stops when the run is gone.
+`ActionProgress::agent_event` writes an event and the state at once. The
+loop uses it for `compacted` and `check_failed`. `Progress::flush` writes
+the state now. `AgentState::set_last_check` joins the lines of an error
+with ` / `, and cuts the text after `MAX_CHECK_CHARS`.
+
+Each report (`Progress::update`) changes the state, appends one line to
+`events.jsonl`, and writes `state.json`, all under one lock. It writes the
+state to `state.json.tmp` and renames it. The lock matters, because the
+signal watcher thread calls `Progress::stopped` while the executor can
+still report. After the job ended, a report changes nothing. A failed write
+prints one warning, and the job goes on.
+
+`atama status` reads the state with `progress::read_state`. If the state
+says `running` and `progress::process_alive` finds no process with its
+`pid`, the status becomes `stale`. For a running job, `read_state`
+computes `elapsed_s` of the job and of each running task and action again,
+so a reader gets the current time without new writes.
+`progress::exit_code` gives 0 for a running or succeeded job, and 1 for
+another job. No run is 2. `progress::list_line` makes a line of `--list`.
+
+`src/status_tree.rs` writes a state as a tree for `--tree`
+(`status_tree::render`). It shows the actions of a running or failed task,
+and the agent lines of a running or failed action. It colors by status,
+with `printer::paint`, and shows the context in yellow at
+`CONTEXT_WARNING` (80%). `status_tree::unicode_allowed` reads `LC_ALL`,
+`LC_CTYPE` and `LANG`. Without UTF-8, the tree uses ASCII. `--watch`
+prints again every `--interval` seconds until the status is not
+`running`, and clears the screen only on a terminal.
+
+Tests of the module and of the reports of the executor are in
+`tests/progress.rs`, with a fake clock (`Progress::start_with`). Tests of
+the reports of the OpenAI compatible loop are in `tests/agent_progress.rs`,
+and of `ClaudeAgentRun` in `tests/claude_agent.rs`. Tests of the tree are
+in `tests/status_tree.rs`. Tests of the subcommands are in `tests/cli.rs`. Each test that runs `atama` sets
+`ATAMA_STATE_DIR` to a temporary directory, so that no test writes to
+`.atama/runs` of the project.
+
 ## Signals
 
 `actor::run_process` runs every command in its own process group, and puts
@@ -628,11 +706,14 @@ command runs. `main` calls `signals::install`, which handles `SIGINT`,
 1. The signal handler sets the stopping flag and writes the signal number to a pipe.
 2. A watcher thread reads the pipe and calls `signals::terminate_groups`. It sends the same signal to each running group.
 3. After `GRACE` (2 seconds), it kills the groups that still run with `SIGKILL`.
-4. Atama stops with the same signal, so the exit status names it.
+4. It calls the function of `signals::on_stop`, if `main` set one. `main` uses it to write the `stopped` state of the run (see "Progress" above).
+5. Atama stops with the same signal, so the exit status names it.
 
 After the signal, `signals::wait_if_stopping` makes a thread that is about
 to start a command, and `main` at the end of the job, wait for the watcher
-thread. So no new command or task starts. A command that started just
+thread. The executor also calls it before it reports the start of a task or
+an action. So no new command or task starts, and the state does not say
+that one started. A command that started just
 before the signal also gets the signal, because each pass of
 `terminate_groups` reads the list again. The
 background commands of a bash script ignore `SIGINT`, so Ctrl-C kills them

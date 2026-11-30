@@ -17,6 +17,7 @@ use crate::budget_block::BudgetBlock;
 use crate::http::{agent, read_response};
 use crate::passer::Passer;
 use crate::profile::ModelProfile;
+use crate::progress::ActionProgress;
 use crate::schema::OutputSchema;
 use crate::tavily::SearchConfig;
 use crate::websearch::WebSearchOptions;
@@ -261,6 +262,20 @@ impl Actor {
     /// [`Actor::WebSearch`] writes its options and the Tavily response to it
     /// (see [`WebSearchOptions::search`]). The other actors ignore `debug`.
     pub fn act_with(&self, input: &str, debug: Option<&mut dyn Write>) -> Result<String, String> {
+        self.act_reported(input, debug, &ActionProgress::disabled())
+    }
+
+    /// Carries out the action like [`Actor::act_with`]. An
+    /// [`Actor::AgentTool`] and an [`Actor::ClaudeAgent`] report their
+    /// steps, tokens and context to `progress` (see
+    /// [`crate::progress::AgentState`]). A [`Actor::ForEach`] passes it to
+    /// each run. The other actors ignore it.
+    pub fn act_reported(
+        &self,
+        input: &str,
+        debug: Option<&mut dyn Write>,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
         match self {
             Actor::BashScript { cmd, params } => run_bash(cmd, params, input, None),
             Actor::BashSandbox { cmd, params } => run_bash_sandbox(cmd, params, input),
@@ -296,7 +311,8 @@ impl Actor {
                 let mut agent_loop = AgentToolLoop::new(*agent)
                     .schema_block(output_schema.clone())
                     .budget_block(budget_block.clone())
-                    .judge_profile(judge_profile.as_deref().cloned());
+                    .judge_profile(judge_profile.as_deref().cloned())
+                    .progress(progress.clone());
                 match debug {
                     Some(debug) => {
                         agent_loop
@@ -317,7 +333,8 @@ impl Actor {
                 let run = ClaudeAgentRun::new(default_name)
                     .schema_block(output_schema.clone())
                     .environment_block(environment.clone())
-                    .judge_profile(judge_profile.as_deref().cloned());
+                    .judge_profile(judge_profile.as_deref().cloned())
+                    .progress(progress.clone());
                 match debug {
                     Some(debug) => run.debug(debug).run(params, profile.as_ref(), input),
                     None => run.run(params, profile.as_ref(), input),
@@ -327,7 +344,7 @@ impl Actor {
                 SearchConfig::from_params(params, input, |name| std::env::var(name).ok())?.search()
             }
             Actor::WebSearch(options) => options.search(&|name| std::env::var(name).ok(), debug),
-            Actor::ForEach(action) => for_each(action, input, debug),
+            Actor::ForEach(action) => for_each(action, input, debug, progress),
             Actor::ReadFile { path } => read_file(path.as_deref(), input),
             Actor::ListFiles { dir, pattern } => {
                 list_files::list_files(dir.as_deref(), pattern, input)
@@ -342,14 +359,15 @@ impl Actor {
 /// Runs `action` once for each line of `input` that is not blank, with the
 /// line, without its newline, as the input. Returns the outputs in order,
 /// one after the other. An output that does not end with a newline gets
-/// one, so that the output of each line starts on a new line. `debug` goes
-/// to each run.
+/// one, so that the output of each line starts on a new line. `debug` and
+/// `progress` go to each run.
 ///
 /// Fails at the first run that fails, and says which line it was.
 fn for_each(
     action: &Actor,
     input: &str,
     mut debug: Option<&mut dyn Write>,
+    progress: &ActionProgress,
 ) -> Result<String, String> {
     let mut output = String::new();
     for (index, line) in input
@@ -358,7 +376,11 @@ fn for_each(
         .enumerate()
     {
         let item = action
-            .act_with(line, debug.as_mut().map(|out| &mut **out as &mut dyn Write))
+            .act_reported(
+                line,
+                debug.as_mut().map(|out| &mut **out as &mut dyn Write),
+                progress,
+            )
             .map_err(|err| format!("`foreach` failed at item {} (`{line}`): {err}", index + 1))?;
         output.push_str(&item);
         if !item.ends_with('\n') {

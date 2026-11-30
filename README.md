@@ -18,7 +18,7 @@ description of the pipeline
 description
 
 - begin_if: <trigger condition>
-- skip_if: exist(<file>)
+- skip_if: exist(<output_file>)
 - actions:
   - action1
   - action2
@@ -47,29 +47,45 @@ must be unique.
 
 ## Basic Example Markdown Jobs
 
-- [`tests/fixtures/example_job.md`](tests/fixtures/example_job.md): a full job.
-- [`jobs/sample_api_calls.md`](jobs/sample_api_calls.md): every action type.
-- [`jobs/sample_agents.md`](jobs/sample_agents.md): a `websearch` action and a `summarizer` agent.
-- [`jobs/sample_foreach.md`](jobs/sample_foreach.md): the `foreach` prefix.
-- [`jobs/sample_agent_with_structured_output.md`](jobs/sample_agent_with_structured_output.md): an agent with
-  `output_schema=`.
-- [`jobs/sample_coder.md`](jobs/sample_coder.md): a `coder` agent that writes a Python program, and
-  a `summarizer` agent that explains it.
-- [`jobs/sample_autonomous.md`](jobs/sample_autonomous.md): an `autonomous` agent that works until a
-  check script accepts its report.
-- [`jobs/sample_claude_agent.md`](jobs/sample_claude_agent.md): two `claude-agent` steps turn
-  Premier League search results into JSON and a Markdown report. Needs `TAVILY_API_KEY` and
-  `CLAUDE_API_KEY`.
-- [`jobs/sample_approval.md`](jobs/sample_approval.md): a `coder` agent and a `claude-agent` step
-  change a file, and each change waits for your approval on the terminal. Needs `TAVILY_API_KEY`
-  and `CLAUDE_API_KEY`.
+See a collection of example jobs showcasing Atama features in `./jobs`.
 
-The sample jobs call helper scripts in `jobs/scripts/`.
-`tests/sample_scripts.rs` tests them.
+````markdown
+```config
+local: model=qwen3.5:0.8b, base_url=http://localhost:11434/v1
+cloud: model=gpt-5, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY
+```
+
+# Research and build
+
+## Check API
+
+- actions:
+  - bash curl -fsS https://api.example.com/health
+
+## Research
+
+- actions:
+  - websearch topic="Rust CLI argument parsing libraries" max_results=5
+  - agent:summarizer
+    - model=local
+    - max_output=10 sentences
+
+## Build
+
+- actions:
+  - agent:autonomous
+    - model=cloud
+    - task=Build a demo CLI with the best library from the research.
+    - success_check=cargo test
+    - max_iterations=10
+    - max_time=2h
+````
 
 ## Advanced Example Markdown Jobs
 
-- [`jobs/auto_model_research.md`](jobs/auto_model_research.md): research how frontier models and
+Following is more advanced agent workflows.
+
+- [**jobs/auto_model_research.md**](jobs/auto_model_research.md): research how frontier models and
   small GGUF models for Ollama handle tool calls, structured output and text analysis. Runs on a
   CPU machine. Needs Ollama with `local-spark2`, `OPENAI_API_KEY`, `TAVILY_API_KEY` and `jq`.
 
@@ -318,9 +334,14 @@ cargo run -- --dry-run jobs/sample_api_calls.md
 # Also print what each agent sends to its model and gets back (to stderr)
 cargo run -- --debug jobs/sample_agents.md
 
+# The same as `atama <file>`
+cargo run -- run jobs/sample_foreach.md
+
 # Show usage
 cargo run -- --help
 ```
+
+A job file named `run`, `status` or `help` needs a path, as in `./run`.
 
 Atama runs the actions in the directory where you start it. The log shows
 each action with `$` and each output line with `|`:
@@ -344,6 +365,109 @@ cargo run -- --dry-run jobs/sample_api_calls.md
 # Or with a built binary
 ./target/release/atama --dry-run jobs/sample_api_calls.md
 ```
+
+### Progress of a running job
+
+Each run of a job writes its state to `.atama/runs/<run-id>/` in the
+working directory. The run ID is the start time and the process ID, as in
+`20261130-214345-71088`. A dry run writes nothing.
+
+To see the progress, run `atama status` in the same directory, for example
+in a second terminal:
+
+```sh
+atama status                   # the state of the newest run, as JSON
+atama status --tree            # the same state as a tree, in color on a terminal
+atama status --tree --watch    # print the tree again every 2 seconds, until the run ends
+atama status --run <id>        # the state of one run
+atama status --list            # one line for each run, oldest first
+```
+
+`--interval <seconds>` changes the time between two prints of `--watch`.
+On a terminal, `--watch` clears the screen before each print. The tree
+shows the actions of a running or failed task, and the progress of each
+running agent:
+
+```text
+Agent demo  running  5s  (run 20261130-221559-22688)
+├── ✓ Prepare  0s
+├── ▶ Inspect  5s
+│   └── ▶ agent:coder (mock)  5s
+│         step 3/8  tools 2 (last: bash)
+│         tokens 3.6k/50k  context 190/4.0k (5%)
+└── ○ Report  next
+```
+
+The colors of the tree:
+
+- 🟢 Green: succeeded (`✓`).
+- 🟡 Yellow: running (`▶`), and a context use of 80% or more of `max_context=`.
+- 🔴 Red: failed (`✗`), a job that died, stopped or is stale, and the error of an action.
+- ⚪ Gray: pending (`○`), skipped (`-`) or not run (`·`).
+
+`NO_COLOR` turns the colors off. If `LC_ALL`, `LC_CTYPE` or `LANG`
+does not name UTF-8, the tree uses ASCII characters only.
+
+The JSON has the job, its tasks, and the actions of each task. Each item
+has a `status`, a start time, an end time and `elapsed_s`. `next` lists the
+pending tasks whose `begin_if` can still be true. A shortened example:
+
+```json
+{
+  "run_id": "20261130-214345-71088",
+  "job": "Foreach sample",
+  "status": "running",
+  "elapsed_s": 1,
+  "tasks": [
+    { "id": "Prepare", "status": "succeeded", "attempts": 1, "elapsed_s": 0, "actions": ["..."] },
+    {
+      "id": "Describe each item",
+      "status": "running",
+      "attempts": 1,
+      "elapsed_s": 1,
+      "actions": [
+        { "index": 0, "action": "bash sleep 4", "status": "running", "elapsed_s": 1 },
+        { "index": 1, "action": "foreach bash awk ...", "status": "pending", "elapsed_s": null }
+      ]
+    },
+    { "id": "Save results", "status": "pending", "attempts": 0, "elapsed_s": null, "actions": ["..."] }
+  ],
+  "next": ["Save results"]
+}
+```
+
+A job has the status `running`, `succeeded`, `failed`, `died` (a `die`
+hook), `stopped` (a signal) or `stale`. `stale` means that the state says
+`running`, but its process does not exist, for example after `kill -9`. A
+task or an action has the status `pending`, `running`, `succeeded`,
+`failed`, `skipped` or `not_run`. A failed action has its `error`.
+
+An agent action also has an `agent` object. Each field that the agent type
+does not use is `null`:
+
+- `agent` and `profile`: the agent type and the name of the model profile.
+- `step` and `max_steps`, `iteration` and `max_iterations` (`autonomous`),
+  `turn` and `max_turns` (`claude-agent`).
+- `tokens` and `token_budget`: the tokens that the run used, and its limit.
+- `context_tokens` and `context_limit`: the estimated tokens of the
+  conversation, and `max_context=`. `compactions` counts the summaries of
+  the context.
+- `tool_calls` and `last_tool`.
+- `last_check`: the last failure of a success check or of the output
+  schema, on one line.
+- `time_limit_s`: `max_time=` in seconds. `session`: the session of a
+  `claude-agent` action.
+
+Atama writes the agent fields at most every 0.5 seconds. A compaction or a
+failed check writes at once.
+
+`atama status` exits with 0 for a running or succeeded job, 1 for another
+job, and 2 if it finds no run.
+
+Each run also writes `events.jsonl`, with one JSON line and a timestamp
+for each change. The agent events are `compacted` and `check_failed`. Atama keeps the 20 newest runs. To keep another number,
+add `--keep-runs <n>` to the job command. To use another state directory,
+set `ATAMA_STATE_DIR`, for both the job and `atama status`.
 
 ## Mock Server
 

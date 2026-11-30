@@ -46,6 +46,7 @@ use serde_json::Value;
 use crate::actor::AgentType;
 use crate::budget_block::BudgetBlock;
 use crate::profile::ModelProfile;
+use crate::progress::ActionProgress;
 use crate::protect::Protect;
 use crate::schema::{self, OutputSchema};
 use crate::tools::{Approver, Autonomy, DenyApprover, OnAsk, PromptApprover};
@@ -188,6 +189,8 @@ pub struct AgentToolLoop<'a> {
     /// headers and the errors of the loop name it (see
     /// [`AgentToolLoop::label`]).
     profile: Option<String>,
+    /// Gets the progress of the run, for `atama status`.
+    progress: ActionProgress,
 }
 
 impl<'a> AgentToolLoop<'a> {
@@ -221,7 +224,16 @@ impl<'a> AgentToolLoop<'a> {
             judge_client: None,
             debug: None,
             profile: None,
+            progress: ActionProgress::disabled(),
         }
+    }
+
+    /// Reports the steps, iterations, tokens, context, tool calls and
+    /// check failures of the run to `progress` (see
+    /// [`crate::progress::AgentState`]).
+    pub fn progress(mut self, progress: ActionProgress) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Writes debug output to `out`: the configuration, and for each step the
@@ -625,6 +637,18 @@ impl<'a> AgentToolLoop<'a> {
             budget = budget.with_time_limit(start, max);
         }
         let deadline_time = budget.deadline_time();
+        self.progress.agent(|agent| {
+            agent.agent = self.agent.to_string();
+            agent.profile = self.profile.clone();
+            agent.max_steps = Some(self.max_steps);
+            if self.max_iterations > 1 {
+                agent.iteration = Some(1);
+                agent.max_iterations = Some(self.max_iterations);
+            }
+            agent.token_budget = self.token_budget;
+            agent.context_limit = self.max_context;
+            agent.time_limit_s = self.max_time.map(|max| max.as_secs());
+        });
         for tool in &mut self.tools {
             tool.set_deadline_time(deadline_time);
             tool.set_protect(self.protect.clone());
@@ -666,6 +690,24 @@ impl<'a> AgentToolLoop<'a> {
                 messages = self.compact(client, &prompt, &messages, &mut budget, &at)?;
                 // The summary is the only new message of the request.
                 sent = 2;
+                let tokens = context::estimate_tokens(&messages);
+                self.progress.agent_event(
+                    "compacted",
+                    serde_json::json!({"context_tokens": tokens}),
+                    |agent| {
+                        agent.compactions += 1;
+                        agent.context_tokens = Some(tokens);
+                    },
+                );
+            }
+            if self.progress.is_enabled() {
+                let context_tokens = context::estimate_tokens(&messages);
+                let tokens = budget.tokens();
+                self.progress.agent(|agent| {
+                    agent.step = Some(step);
+                    agent.tokens = tokens;
+                    agent.context_tokens = Some(context_tokens);
+                });
             }
             if self.debug.is_some() {
                 let tools = self.tool_names().join(", ");
@@ -708,6 +750,8 @@ impl<'a> AgentToolLoop<'a> {
             budget
                 .add_tokens(reply.tokens)
                 .map_err(|reason| reason.message(&self.label()))?;
+            let tokens = budget.tokens();
+            self.progress.agent(|agent| agent.tokens = tokens);
             if self.debug.is_some() {
                 let json = pretty(std::slice::from_ref(&Message::Assistant(reply.clone())));
                 let tokens = reply
@@ -748,6 +792,12 @@ impl<'a> AgentToolLoop<'a> {
                     checks[index].rejection()
                 ));
                 let mut message = message;
+                let check = checks[index].rejection();
+                self.progress.agent_event(
+                    "check_failed",
+                    serde_json::json!({"check": check, "error": error}),
+                    |agent| agent.set_last_check(&error),
+                );
                 if checks[index].ends_iteration() {
                     match budget.next_iteration() {
                         Ok(iteration) => {
@@ -755,6 +805,8 @@ impl<'a> AgentToolLoop<'a> {
                                 "{message}\nThis is iteration {iteration} of {}.",
                                 self.max_iterations
                             );
+                            self.progress
+                                .agent(|agent| agent.iteration = Some(iteration));
                         }
                         Err(reason) => {
                             return Err(self.stop_error(&reason, &checks, Some((index, error))));
@@ -773,6 +825,10 @@ impl<'a> AgentToolLoop<'a> {
                 if let Err(reason) = budget.check_time((self.clock)()) {
                     return Err(self.stop_error(&reason, &checks, last_failure));
                 }
+                self.progress.agent(|agent| {
+                    agent.tool_calls += 1;
+                    agent.last_tool = Some(call.name.clone());
+                });
                 if let Some(guardrails) = &guarded {
                     let mut judge = Judge::new(match judge_client.as_deref_mut() {
                         Some(judge_client) => judge_client,
