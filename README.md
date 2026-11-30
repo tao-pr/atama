@@ -1,7 +1,6 @@
 # Atama 🧑🏻‍🦲
 
-Atama runs automation pipelines that you write in markdown. You describe the
-tasks in a markdown file, and Atama runs them. You can mix agent-based task with non-agent tasks.
+Atama runs automation pipelines that you write in markdown. Mixing scripts, api calls, simple agent, autonomous loop, local agent, together in the same job with ease. Your work flow, your control, like human.
 
 ## Pipeline format (markdown)
 
