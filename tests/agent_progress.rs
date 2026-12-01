@@ -197,3 +197,34 @@ fn a_compaction_is_an_event_with_the_new_context() {
     assert!(compacted[0]["context_tokens"].as_u64().unwrap() > 0);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_context_stop_and_a_handoff_are_events_with_the_context() {
+    use atama::agent_loop_openai_compat::context::OnContextFull;
+
+    for (name, on_full, event) in [
+        ("stop", OnContextFull::Stop, "context_full"),
+        ("handoff", OnContextFull::Handoff, "handoff"),
+    ] {
+        let (dir, progress, action) = running_action(&format!("context-{name}"));
+        let mut client = Scripted(vec![call("edit"), text("summary")].into());
+        let error = AgentToolLoop::new(AgentType::Coder)
+            .max_context(Some(50))
+            .on_context_full(on_full)
+            .with_tools(vec![Box::new(Edit)])
+            .progress(action)
+            .run_with(&mut client, "fix it", "")
+            .unwrap_err();
+        assert!(error.contains("over its limit of 50"), "{error}");
+        let agent = agent_state(&progress);
+        assert!(agent["context_tokens"].as_u64().unwrap() > 50);
+        assert_eq!(agent["context_limit"], 50);
+        let found: Vec<Value> = events(&progress)
+            .into_iter()
+            .filter(|line| line["event"] == event)
+            .collect();
+        assert_eq!(found.len(), 1, "{name}");
+        assert_eq!(found[0]["limit"], 50);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

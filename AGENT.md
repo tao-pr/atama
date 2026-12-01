@@ -521,19 +521,53 @@ for example a daemon or `osascript`. Tests are in `tests/protect.rs`.
 
 ### Context compaction
 
-`max_context=<n>` (`AgentConfig::max_context`, `AgentToolLoop::max_context`)
-works for every agent type. Without it, the loop never summarizes. Before
-each request, `run_with` estimates the tokens of the conversation with
-`context::estimate_tokens`: the characters of the JSON of the messages,
-divided by `CHARS_PER_TOKEN` (4). If the estimate is more than the limit,
-`AgentToolLoop::compact` sends `context::summary_request` with
-`ChatClient::chat_without_tools` and no format, adds the tokens of the
-reply to the budget, and replaces the conversation with
-`context::compacted`: the system prompt, the task, and one user message
-that starts with `SUMMARY_HEADER`. The request of the step then goes with
-the compacted conversation. A failed summary request fails the run.
-`judge::evidence` includes the summary, so the success judge sees the
-earlier work. Tests are in `tests/context.rs`.
+`context::ContextPolicy` (`AgentConfig::context`, `AgentToolLoop::context`)
+works for every agent type. It has `context_window=` of the model profile
+(`ModelProfile::context_window`), `context_threshold=` (default
+`DEFAULT_CONTEXT_THRESHOLD`, 80%), `max_context=`, `on_context_full=`
+(`OnContextFull`, default `compact`) and `max_compactions=` (default
+`DEFAULT_MAX_COMPACTIONS`, 5). `ContextPolicy::limit` is the threshold of
+the window, or `max_context=`, the lower of the two. Without both, the loop
+never acts on its context. `AgentConfig::from_params` fails on
+`context_threshold=` without a window, and on `on_context_full=` or
+`max_compactions=` without a limit.
+
+Before each request, `run_with` estimates the tokens of the next request
+with `context::estimate_next`. If the last reply had `usage.prompt_tokens`
+(`Reply::prompt_tokens`), the estimate is that number and
+`context::estimate_tokens` of the messages after that request. Else it is
+`estimate_tokens` of all messages: the characters of their JSON, divided by
+`CHARS_PER_TOKEN` (4). Over the limit, `run_with` does what
+`on_context_full=` says:
+
+- `compact`: `AgentToolLoop::compact` calls `AgentToolLoop::summarize`,
+  which sends `context::summary_request` with
+  `ChatClient::chat_without_tools` and no format, and adds the tokens of the
+  reply to the budget. It replaces the conversation with
+  `context::compacted`: the system prompt, the task, and one user message
+  that starts with `SUMMARY_HEADER`. After `max_compactions`, the next time
+  over the limit fails with `StopReason::Context` and
+  `ContextStop::Compactions`.
+- `handoff`: `summarize` makes the summary, and the run fails with it. The
+  loop keeps it as a `context::Handoff` (`AgentToolLoop::handoff`), for the
+  long loop of `PLAN-long-loop.md`.
+- `stop`: the run fails with `ContextStop::Full`.
+
+If the first request (two messages) is over the limit of a window, the run
+fails with `ContextStop::FirstRequest`. With `max_context=` alone, it goes,
+as before. A failed summary request fails the run. `judge::evidence`
+includes the summary, so the success judge sees the earlier work. The loop
+reports each compaction, handoff and stop to the progress as the events
+`compacted`, `handoff` and `context_full`. Tests are in `tests/context.rs`.
+
+`agent:claude-agent` takes `on_context_full=` and `max_compactions=`
+(`ClaudeAgentConfig`). The server compacts the session itself, and sends
+`agent.thread_context_compacted` (`SessionEvent::ContextCompacted`).
+`ClaudeAgentRun` counts the events in `Session::compactions`. With
+`compact`, it interrupts the session and fails after more than
+`max_compactions`. With `handoff` or `stop`, it does so at the first
+event. It accepts `context_threshold=` and ignores it, and the parser
+warns about it and about `context_window=` of its profile.
 
 ### Budget blocks
 
@@ -739,6 +773,9 @@ of each reply shows its tokens and the used budget.
 
 ### Model, debug output and tests
 
+`MODEL_PROFILE.md` describes each setting of a model profile for the users
+of Atama. Update it when you add or change a setting.
+
 `thinking=false` makes `AgentConfig::thinking` `Some(false)`. A model
 profile can also set `thinking=`, and the option of the action replaces
 it, as with `token_budget=`. The judge client uses the `thinking` of its
@@ -751,7 +788,7 @@ its default.
 
 The model comes from a model profile (`src/profile.rs`). A job file can
 start with a ```` ```config ```` block, before the `# <name>` heading. Each
-line is `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>]`, and
+line is `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>][, effort=<level>][, context_window=<n>]`, and
 `ModelProfile::from_str` reads it. `parse_job` reads the block with
 `profile::parse_profiles`, and `parse_action` uses `profile::resolve` to
 put the profile that `model=<name>` names into `Actor::AgentTool::profile`.

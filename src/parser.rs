@@ -699,6 +699,27 @@ fn parse_action(
             if let Some(name) = params.iter().find_map(|p| p.strip_prefix("model=")) {
                 *profile = Some(profile::find(name, &blocks.profiles).map_err(error)?);
             }
+            // The server of a Managed Agent compacts the context itself, and
+            // decides when.
+            if let Some(window) = profile.as_ref().and_then(|p| p.context_window) {
+                warnings.push(ParseWarning {
+                    line,
+                    message: format!(
+                        "model profile `{}` sets `context_window={window}`, but \
+                         `{CLAUDE_AGENT}` ignores it, because the server compacts the context",
+                        profile.as_ref().map_or("", |p| p.name.as_str())
+                    ),
+                });
+            }
+            if params.iter().any(|p| p.starts_with("context_threshold=")) {
+                warnings.push(ParseWarning {
+                    line,
+                    message: format!(
+                        "`{CLAUDE_AGENT}` ignores `context_threshold=`, because the server \
+                         decides when it compacts the context"
+                    ),
+                });
+            }
             // The judge of `on_ask=judge` is the judge of an `autonomous`
             // agent, so its profile is an OpenAI compatible one.
             if let Some(name) = params.iter().find_map(|p| p.strip_prefix("judge_model=")) {

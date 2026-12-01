@@ -8,7 +8,10 @@
 //! openai-gpt5: model=gpt-5, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY
 //! small-budget: model=qwen3.5:0.8b, base_url=http://localhost:11434/v1, token_budget=50000
 //! openai-luna: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY, thinking=false
+//! local-32k: model=qwen3:8b, base_url=http://localhost:11434/v1, context_window=32_768
 //! ```
+//!
+//! `MODEL_PROFILE.md` describes each setting for the users of Atama.
 //!
 //! An agent action then selects a profile by its name, with the option
 //! `- model=local-qwen` in its list. The job file never holds an API key:
@@ -45,6 +48,12 @@ pub struct ModelProfile {
     /// The parser warns if another agent uses a profile with `effort=`.
     /// `None` uses the default of the model.
     pub effort: Option<String>,
+    /// The context window of the model in tokens, from
+    /// `context_window=<n>`. The OpenAI compatible agents act at
+    /// `context_threshold=` of it (see
+    /// [`crate::agent_loop_openai_compat::context::ContextPolicy`]). `None`
+    /// sets no window.
+    pub context_window: Option<u64>,
 }
 
 /// The values of `effort=`.
@@ -80,7 +89,16 @@ pub fn parse_thinking(value: &str) -> Result<bool, String> {
 /// Fails if `value` is not a positive whole number, or an `_` is not
 /// between two digits.
 pub fn parse_token_budget(value: &str) -> Result<u64, String> {
-    let error = || format!("`token_budget={value}` is not a positive number");
+    parse_count("token_budget", value)
+}
+
+/// Reads a positive count of tokens for the setting `key`, as
+/// [`parse_token_budget`] does.
+///
+/// Fails if `value` is not a positive whole number, or an `_` is not
+/// between two digits.
+pub fn parse_count(key: &str, value: &str) -> Result<u64, String> {
+    let error = || format!("`{key}={value}` is not a positive number");
     let bytes = value.as_bytes();
     let separators_ok = bytes.iter().enumerate().all(|(index, byte)| {
         *byte != b'_'
@@ -100,13 +118,13 @@ pub fn parse_token_budget(value: &str) -> Result<u64, String> {
 }
 
 /// Reads one profile line:
-/// `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>][, effort=<level>]`.
+/// `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>][, effort=<level>][, context_window=<n>]`.
 ///
 /// Fails if the line has no `:`, the name is empty or has whitespace, a
 /// setting is not `key=value`, a key is unknown, empty or set twice, or
 /// `model` or `base_url` is missing, `token_budget` is not a positive
-/// number, `thinking` is not `true` or `false`, or `effort` is not one of
-/// [`EFFORT_LEVELS`].
+/// number, `thinking` is not `true` or `false`, `effort` is not one of
+/// [`EFFORT_LEVELS`], or `context_window` is not a positive number.
 impl FromStr for ModelProfile {
     type Err = String;
 
@@ -126,6 +144,7 @@ impl FromStr for ModelProfile {
         let mut token_budget = None;
         let mut thinking = None;
         let mut effort = None;
+        let mut context_window = None;
         for setting in settings.split(',') {
             let setting = setting.trim();
             let Some((key, value)) = setting.split_once('=') else {
@@ -140,10 +159,12 @@ impl FromStr for ModelProfile {
                 "token_budget" => &mut token_budget,
                 "thinking" => &mut thinking,
                 "effort" => &mut effort,
+                "context_window" => &mut context_window,
                 other => {
                     return Err(format!(
                         "unknown setting `{other}` in profile `{name}`, expected `model=`, \
-                         `base_url=`, `api_key=`, `token_budget=`, `thinking=` or `effort=`"
+                         `base_url=`, `api_key=`, `token_budget=`, `thinking=`, `effort=` or \
+                         `context_window=`"
                     ));
                 }
             };
@@ -177,6 +198,11 @@ impl FromStr for ModelProfile {
             .map(parse_effort)
             .transpose()
             .map_err(|err| format!("{err} in profile `{name}`"))?;
+        let context_window = context_window
+            .as_deref()
+            .map(|value| parse_count("context_window", value))
+            .transpose()
+            .map_err(|err| format!("{err} in profile `{name}`"))?;
         Ok(ModelProfile {
             name: name.to_string(),
             model: model.ok_or_else(|| missing("model"))?,
@@ -185,6 +211,7 @@ impl FromStr for ModelProfile {
             token_budget,
             thinking,
             effort,
+            context_window,
         })
     }
 }

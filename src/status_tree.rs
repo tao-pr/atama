@@ -20,8 +20,8 @@ const BOLD: &str = "1";
 /// The most characters of an action in the tree.
 pub const MAX_ACTION_CHARS: usize = 80;
 
-/// The part of the context limit at which the tree shows the context in
-/// yellow.
+/// The part of the context limit, or of the context window without a
+/// limit, at which the tree shows the context in yellow.
 pub const CONTEXT_WARNING: f64 = 0.8;
 
 /// The characters of the tree.
@@ -230,6 +230,35 @@ fn of(used: Option<u64>, limit: Option<u64>, format: fn(u64) -> String) -> Optio
     })
 }
 
+/// The context of an agent, as in `context 21k/33k (64%)`. With a context
+/// window, the text shows the window, and it is yellow when the context
+/// reaches the limit where the agent acts. Without a window, it shows the
+/// limit, and it is yellow at [`CONTEXT_WARNING`] of it.
+fn context_text(agent: &Value, color: bool) -> Option<String> {
+    let used = agent["context_tokens"].as_u64()?;
+    let window = agent["context_window"].as_u64();
+    let limit = agent["context_limit"].as_u64();
+    let (of, warn) = match (window, limit) {
+        (Some(window), Some(limit)) => (window, used >= limit),
+        (Some(window), None) => (window, used as f64 >= window as f64 * CONTEXT_WARNING),
+        (None, Some(limit)) => (limit, used as f64 >= limit as f64 * CONTEXT_WARNING),
+        (None, None) => (0, false),
+    };
+    if of == 0 {
+        return Some(format!("context {}", format_count(used)));
+    }
+    let text = format!(
+        "context {}/{} ({:.0}%)",
+        format_count(used),
+        format_count(of),
+        used as f64 / of as f64 * 100.0
+    );
+    Some(match warn {
+        true => paint(color, YELLOW, &text),
+        false => text,
+    })
+}
+
 fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> {
     let number = |key: &str| agent[key].as_u64();
     let plain = |n: u64| n.to_string();
@@ -258,22 +287,7 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
     if let Some(text) = of(number("tokens"), number("token_budget"), format_count) {
         second.push(format!("tokens {text}"));
     }
-    if let Some(text) = of(
-        number("context_tokens"),
-        number("context_limit"),
-        format_count,
-    ) {
-        let text = match (number("context_tokens"), number("context_limit")) {
-            (Some(used), Some(limit)) if limit > 0 => {
-                let part = used as f64 / limit as f64;
-                let text = format!("context {text} ({:.0}%)", part * 100.0);
-                match part >= CONTEXT_WARNING {
-                    true => paint(color, YELLOW, &text),
-                    false => text,
-                }
-            }
-            _ => format!("context {text}"),
-        };
+    if let Some(text) = context_text(agent, color) {
         second.push(text);
     }
     if let Some(compactions) = number("compactions").filter(|n| *n > 0) {

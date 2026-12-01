@@ -246,7 +246,7 @@ first reply without a tool call is the output. The type is `coder`,
 
 The model must support tool calls. It must be on a server with an OpenAI
 compatible `/chat/completions` endpoint, such as OpenAI, Ollama, vLLM or LM
-Studio. To set up the model, see "Model profiles" in [README.md](README.md).
+Studio. To set up the model, see [MODEL_PROFILE.md](MODEL_PROFILE.md).
 
 The options are a list under the action, one `- <key>=<value>` bullet on
 each line, indented more than the action. An option on the line of the
@@ -270,17 +270,62 @@ Options of every agent:
 
 | Parameter | Required | Description |
 | --- | --- | --- |
-| `model=<profile>` | Yes | The name of a model profile in the `config` block. An unknown name stops the job before it starts. |
+| `model=<profile>` | Yes | The name of a model profile in the `config` block (see [MODEL_PROFILE.md](MODEL_PROFILE.md)). An unknown name stops the job before it starts. |
 | `task="<text>"` | No | The instruction. The input of the action goes below it. The action fails if it has no task and no input. |
 | `max_steps=<n>` | No | The most model replies in one run, a number above 0. The default is 10, and 50 for `autonomous`. |
-| `token_budget=<n>` | No | The most tokens in one run, as in `100_000`. It replaces the value of the model profile. Without both, there is no limit. See "Token budget" in [README.md](README.md). |
-| `max_context=<n>` | No | The most tokens of the conversation (estimated at 4 characters for each token). Over it, Atama replaces the conversation with a summary that the model writes, and the summary costs tokens of the budget. Without it, Atama never summarizes. |
+| `token_budget=<n>` | No | The most tokens in one run, as in `100_000`. It replaces the value of the model profile. Without both, there is no limit. See [Token budget](MODEL_PROFILE.md#token-budget). |
+| `max_context=<n>` | No | A context limit in tokens. See [Context limit](#context-limit). |
+| `context_threshold=<percent>` | No | The context limit as a percent of `context_window=` of the model profile, from 1 to 100. The default is `80%`. It needs `context_window=`. |
+| `on_context_full=<compact\|handoff\|stop>` | No | What the agent does over the context limit. The default is `compact`. It needs a context limit. |
+| `max_compactions=<n>` | No | The most compactions of one run. The default is 5. It needs a context limit. |
 | `thinking=<true\|false>` | No | `false` sends `"reasoning_effort": "none"`, which turns off thinking on Ollama. Other servers can reject it. `true` is the same as no option. |
 | `output_schema=<name\|path>` | No | Makes the output a JSON value that matches a schema. See "Output schemas" in [README.md](README.md). |
 
 For `--debug`, see "Debug output" in [README.md](README.md). These agents
 ignore `effort=` of a model profile, and Atama writes a red warning if
 their `model=` or `judge_model=` profile has it.
+
+### Context limit
+
+An agent acts on its context before a request that is over its context
+limit. The limit is `context_threshold=` percent of `context_window=` of
+the model profile, or `max_context=`, the lower of the two. Without both,
+the agent never acts on its context.
+
+Atama estimates the tokens of the next request. If the server sent
+`usage.prompt_tokens` for the last request, the estimate is that number and
+the new messages. Else Atama counts 4 characters as one token.
+
+Over the limit, the agent does what `on_context_full=` says:
+
+- `compact`, the default, asks the model for a summary of the work. The
+  next request has the system prompt, the task and the summary only. The
+  summary costs tokens of the budget. After `max_compactions=` compactions
+  (default 5), the next time over the limit fails the action.
+- `handoff` asks the model for a summary of the work, and ends the run.
+  The action fails, and its error has the summary. A later version of
+  Atama will start the next round of a long loop from it.
+- `stop` fails the action at once, without a summary.
+
+If the first request, the task and the input alone, is over the limit of a
+`context_window=`, the action fails before it asks the model. No summary
+can make that request shorter. With `max_context=` alone, the request
+goes, as before.
+
+```markdown
+- actions:
+  - agent:autonomous
+    - model=local-qwen
+    - task=Make all tests pass.
+    - success_check=cargo test
+    - context_threshold=70%
+    - on_context_full=compact
+    - max_compactions=3
+```
+
+With `--debug`, a compaction and a handoff write their summary. The tree
+of `atama status --tree` shows the context of a running agent (see
+"Progress of a running job" in [README.md](README.md)).
 
 ### Approval of the tool calls
 
@@ -448,7 +493,7 @@ A run of an `autonomous` agent has these steps. The names in code font are
 the types and functions in `src/agent_loop_openai_compat/`.
 
 1. The loop starts with the system prompt and the task. It makes the list of `FinalLoopCheck`s from the options: `SchemaCheck`, `CommandCheck`, then `SuccessJudge`.
-2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. With `max_context=`, the loop compacts a conversation that is too long.
+2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
 3. The loop sends the conversation to the model. The model replies with tool calls or with a final text.
 4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead. A denied call does not run, and it is not a violation.
 5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. The result goes into the conversation, and the loop goes back to step 2.
@@ -534,7 +579,8 @@ tools:
 
 Each line is `<key>: <value>`. A key with no value starts a list, and each
 item of the list is a `- <item>` line after it. The keys are the options
-`max_steps`, `token_budget`, `max_context`, `thinking`, `max_iterations`,
+`max_steps`, `token_budget`, `max_context`, `context_threshold`,
+`on_context_full`, `max_compactions`, `thinking`, `max_iterations`,
 `max_time`, `success_check`, `success`, `toolGuard`, `max_violations`,
 `judge_model`, `autonomy`, `on_ask`, and `tools`. A list of text, such as
 `success:`, gives the agent one `- <item>` line for each item. An option of
@@ -578,7 +624,16 @@ session for the Claude Console. Only `--debug` shows its link, with each
 event.
 
 The options are a list under the action, as for `agent:<type>`. The model
-profile needs `api_key=`, cannot have `thinking=`, and can set `effort=`.
+profile needs `api_key=`, cannot have `thinking=`, and can set `effort=`
+(see [MODEL_PROFILE.md](MODEL_PROFILE.md)).
+
+The server compacts the context of the session itself, and decides when.
+Each compaction is an `agent.thread_context_compacted` event. With
+`on_context_full=compact`, the default, the run fails after more than
+`max_compactions=` compactions (default 5). With `handoff` or `stop`,
+Atama interrupts the session at the first compaction, and the run fails.
+The action ignores `context_threshold=` and `context_window=`, with a
+warning.
 
 A ```` ```claude-env:<name> ```` block before the `# <name>` heading
 defines a cloud environment, and `environment=<name>` selects it. Each line

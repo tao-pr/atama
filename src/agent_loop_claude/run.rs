@@ -32,6 +32,7 @@ use crate::agent_loop_openai_compat::agent_options::{
     format_duration, named_profile, read_api_key,
 };
 use crate::agent_loop_openai_compat::checks::CommandCheck;
+use crate::agent_loop_openai_compat::context::OnContextFull;
 use crate::agent_loop_openai_compat::judge::JudgeApprover;
 use crate::agent_loop_openai_compat::openai::OpenAiClient;
 use crate::profile::ModelProfile;
@@ -313,6 +314,7 @@ impl<'a> ClaudeAgentRun<'a> {
             last_error: None,
             tokens: 0,
             turns: 1,
+            compactions: 0,
             reconnects: 0,
         };
         api.send_events(&run.id, &[user_message(&message)])?;
@@ -417,6 +419,23 @@ impl<'a> ClaudeAgentRun<'a> {
                         self.check_tokens(api, &run, config)?;
                     }
                     SessionEvent::Error { message, .. } => run.last_error = Some(message),
+                    SessionEvent::ContextCompacted { .. } => {
+                        run.compactions += 1;
+                        let compactions = run.compactions;
+                        self.progress.agent_event(
+                            "compacted",
+                            json!({"compactions": compactions}),
+                            |agent| agent.compactions = compactions,
+                        );
+                        let ends = match config.on_context_full {
+                            OnContextFull::Compact => compactions > config.max_compactions,
+                            OnContextFull::Handoff | OnContextFull::Stop => true,
+                        };
+                        if ends {
+                            interrupt(api, &run.id);
+                            return Err(compaction_error(&run.id, compactions, config));
+                        }
+                    }
                     SessionEvent::StatusIdle { stop, .. } => match stop {
                         IdleStop::RequiresAction { .. } => {}
                         IdleStop::EndTurn => {
@@ -646,6 +665,8 @@ struct Session {
     tokens: u64,
     /// The `user.message` events that the run sent.
     turns: u32,
+    /// The `agent.thread_context_compacted` events.
+    compactions: u32,
     reconnects: u32,
 }
 
@@ -743,6 +764,22 @@ fn first_message(
 }
 
 /// One line about `event`, for the debug output.
+/// The error of a run that the compaction number `compactions` of the
+/// server ends, with the `on_context_full=` of `config`.
+fn compaction_error(session: &str, compactions: u32, config: &ClaudeAgentConfig) -> String {
+    match config.on_context_full {
+        OnContextFull::Compact => format!(
+            "the session `{session}` compacted its context {compactions} times, more than \
+             `max_compactions={}`",
+            config.max_compactions
+        ),
+        on_full => format!(
+            "the session `{session}` compacted its context, and `on_context_full={on_full}` \
+             ends the run"
+        ),
+    }
+}
+
 fn describe(event: &SessionEvent) -> String {
     match event {
         SessionEvent::AgentMessage { text, .. } => format!("agent.message: {text}"),
@@ -765,6 +802,7 @@ fn describe(event: &SessionEvent) -> String {
         SessionEvent::StatusIdle { stop, .. } => format!("session.status_idle ({stop:?})"),
         SessionEvent::StatusRescheduled { .. } => "session.status_rescheduled".to_string(),
         SessionEvent::StatusTerminated { .. } => "session.status_terminated".to_string(),
+        SessionEvent::ContextCompacted { .. } => "agent.thread_context_compacted".to_string(),
         SessionEvent::Usage { usage, .. } => format!(
             "session.usage: {} tokens{}",
             usage.total_tokens(),

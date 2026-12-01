@@ -204,3 +204,47 @@ fn formats_durations_and_counts() {
     assert_eq!(format_count(812_345), "812k");
     assert_eq!(format_count(5_000_000), "5.0M");
 }
+
+#[test]
+fn the_context_shows_the_window_and_turns_yellow_at_the_limit() {
+    let mut state = state();
+    let agent = &mut state["tasks"][1]["actions"][1]["agent"];
+    agent["context_tokens"] = json!(20_000);
+    agent["context_limit"] = json!(26_214);
+    agent["context_window"] = json!(32_768);
+    let tree = render(&state, true, true);
+    assert!(
+        tree.contains("  context 20k/33k (61%)  compactions 1"),
+        "{tree}"
+    );
+
+    let agent = &mut state["tasks"][1]["actions"][1]["agent"];
+    agent["context_tokens"] = json!(27_000);
+    let tree = render(&state, true, true);
+    assert!(
+        tree.contains("\x1b[33mcontext 27k/33k (82%)\x1b[0m"),
+        "{tree}"
+    );
+
+    // A window without a limit turns yellow at 80% of the window.
+    let agent = &mut state["tasks"][1]["actions"][1]["agent"];
+    agent["context_limit"] = Value::Null;
+    agent["context_tokens"] = json!(26_000);
+    let tree = render(&state, true, true);
+    assert!(
+        tree.contains("  context 26k/33k (79%)  compactions 1"),
+        "{tree}"
+    );
+    state["tasks"][1]["actions"][1]["agent"]["context_tokens"] = json!(26_500);
+    let tree = render(&state, true, true);
+    assert!(
+        tree.contains("\x1b[33mcontext 27k/33k (81%)\x1b[0m"),
+        "{tree}"
+    );
+
+    // A window of 0 shows the context alone.
+    let agent = &mut state["tasks"][1]["actions"][1]["agent"];
+    agent["context_window"] = json!(0);
+    let tree = render(&state, false, true);
+    assert!(tree.contains("  context 27k  compactions 1"), "{tree}");
+}

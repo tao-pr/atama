@@ -280,3 +280,10 @@ fn each_event_has_its_id() {
         assert_eq!(parse(event).id(), format!("sevt_{index}"));
     }
 }
+
+#[test]
+fn reads_a_compaction_of_the_context() {
+    let event = parse(serde_json::json!({"type": "agent.thread_context_compacted", "id": "c1"}));
+    assert_eq!(event, SessionEvent::ContextCompacted { id: "c1".into() });
+    assert_eq!(event.id(), "c1");
+}

@@ -118,8 +118,9 @@ fn rejects_invalid_lines() {
             &["model: p"],
             0,
             "unknown key `model` in budget block `fix`, expected `max_steps`, `token_budget`, \
-             `max_context`, `thinking`, `max_iterations`, `max_time`, `success_check`, `success`, \
-             `toolGuard`, `max_violations`, `judge_model`, `autonomy`, `on_ask` or `tools`",
+             `max_context`, `context_threshold`, `on_context_full`, `max_compactions`, `thinking`, \
+             `max_iterations`, `max_time`, `success_check`, `success`, `toolGuard`, \
+             `max_violations`, `judge_model`, `autonomy`, `on_ask` or `tools`",
         ),
         (
             &["success: a", "success: b"],

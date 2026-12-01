@@ -5,6 +5,9 @@
 //! reads them without the API key, so that the job parser can stop an
 //! invalid job before it starts.
 
+use crate::agent_loop_openai_compat::context::{
+    DEFAULT_MAX_COMPACTIONS, OnContextFull, parse_threshold,
+};
 use std::time::Duration;
 
 use super::custom_tools;
@@ -26,7 +29,7 @@ pub const DEFAULT_MAX_TURNS: u32 = 3;
 pub const DEFAULT_AUTONOMY: Autonomy = Autonomy::AskIfRisky;
 
 /// The keys of the options of a `claude-agent` action.
-pub const OPTION_KEYS: [&str; 22] = [
+pub const OPTION_KEYS: [&str; 25] = [
     "model",
     "task",
     "system",
@@ -47,6 +50,9 @@ pub const OPTION_KEYS: [&str; 22] = [
     "max_cost_usd",
     "token_budget",
     "max_turns",
+    "context_threshold",
+    "on_context_full",
+    "max_compactions",
     "output_schema",
     "success_check",
 ];
@@ -109,6 +115,14 @@ pub struct ClaudeAgentConfig {
     /// From `token_budget=`, else from the profile.
     pub token_budget: Option<u64>,
     pub max_turns: u32,
+    /// What the run does when the server compacts the context of the
+    /// session (`agent.thread_context_compacted`), from `on_context_full=`.
+    /// `context_threshold=` has no effect, because the server decides when
+    /// it compacts.
+    pub on_context_full: OnContextFull,
+    /// The most compactions of the session with `on_context_full=compact`,
+    /// from `max_compactions=`.
+    pub max_compactions: u32,
     /// The raw value of `output_schema=`.
     pub output_schema: Option<String>,
     /// The bash command of `success_check=`. It runs on the local machine
@@ -380,6 +394,17 @@ impl ClaudeAgentConfig {
             .map(parse_token_budget)
             .transpose()?
             .or(profile.token_budget);
+        if let Some(value) = get("context_threshold") {
+            parse_threshold(value)?;
+        }
+        let on_context_full = get("on_context_full")
+            .map(str::parse)
+            .transpose()?
+            .unwrap_or_default();
+        let max_compactions = get("max_compactions")
+            .map(|value| positive("max_compactions", value))
+            .transpose()?
+            .unwrap_or(DEFAULT_MAX_COMPACTIONS);
         let max_turns = get("max_turns")
             .map(|value| positive("max_turns", value))
             .transpose()?
@@ -403,6 +428,8 @@ impl ClaudeAgentConfig {
             max_cost_cents,
             token_budget,
             max_turns,
+            on_context_full,
+            max_compactions,
             output_schema: get("output_schema").map(str::to_string),
             success_check: get("success_check").map(str::to_string),
         })

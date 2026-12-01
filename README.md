@@ -30,7 +30,7 @@ description
 ```
 
 A `config` block before the top-level heading defines model profiles for
-agent actions (see "Model profiles"):
+agent actions (see [MODEL_PROFILE.md](MODEL_PROFILE.md)):
 
 ````markdown
 ```config
@@ -183,7 +183,7 @@ trust. To approve each command before it runs, add `autonomy=ask_if_risky`
 
 ### Three kinds of agent tasks
 
-Each kind needs a model profile (see "Model profiles" below).
+Each kind needs a model profile (see [MODEL_PROFILE.md](MODEL_PROFILE.md)).
 
 1. A specific agent task (`agent:coder`, `agent:summarizer`) does one task
    in one attempt. Atama runs the loop with an OpenAI compatible
@@ -212,41 +212,29 @@ Each kind needs a model profile (see "Model profiles" below).
 ### Model profiles
 
 A model profile is a name for one model on one server. Define each profile
-on one line of the `config` block:
+on one line of the `config` block, and select it with `- model=<name>`:
 
-```text
-<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>][, effort=<level>]
+```config
+local-qwen: model=qwen3:8b, base_url=http://localhost:11434/v1, context_window=32_768
+gpt: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY, token_budget=100_000
 ```
 
-- `<name>`: one word that agent actions use, as in `model=local-qwen`.
-- `model=<id>`: the model identifier on the server, as in `qwen3.5:0.8b`.
-  You must set it.
-- `base_url=<url>`: the server URL, as in `http://localhost:11434/v1`. You
-  must set it.
-- `api_key=<ENV_VAR>`: the environment variable with the API key. The job
-  file never holds the key. Leave it out for a server without a key, such
-  as Ollama.
-- `token_budget=<n>`: the most tokens that one run of an agent can use, as
-  in `100_000`. Leave it out for no limit.
-- `thinking=false`: send `"reasoning_effort": "none"`. Use it for a model
-  such as `gpt-6-luna`, which takes tools only without reasoning.
-- `effort=<level>`: `low`, `medium`, `high`, `xhigh` or `max`. Only
-  `agent:claude-agent` uses it. Other agents ignore it with a warning.
+`model=` and `base_url=` are required. `api_key=` names the environment
+variable with the key, so the job file never holds a key. The other
+settings are `token_budget=`, `thinking=`, `effort=` and `context_window=`.
+[MODEL_PROFILE.md](MODEL_PROFILE.md) describes each setting, with profiles
+for Ollama, LM Studio, vLLM, OpenAI and Claude.
 
-An option of the action replaces the value of the profile. If the key
-variable is not set, the action fails. If a profile is invalid or unknown,
-the job does not start.
+### Context limit (optional)
 
-### Token budget (optional)
-
-Set `token_budget=<n>` on a model profile or on one action. Atama adds up
-`usage.total_tokens` from each response. Each request sends the whole
-conversation, so each step costs more than the step before it.
-
-When the run used the budget, Atama sends no new request, and the action
-fails. The last step can go over the budget, and if it gives the final
-reply, the action succeeds. If a budget is set and the server sends no
-`usage`, the action fails.
+An agent can act before its context is full. Set `context_window=` on the
+model profile, or `max_context=` on the action. Over the limit, the agent
+compacts its conversation into a summary, by default.
+`on_context_full=handoff` ends the run with a summary of the work, and
+`on_context_full=stop` fails it. See
+[Context limit](ACTIONS.md#context-limit). Set `context_window=` for a
+local model, because Ollama cuts a prompt that is too long without an
+error.
 
 ### Output schemas (optional)
 
@@ -400,7 +388,7 @@ Agent demo  running  5s  (run 20261130-221559-22688)
 The colors of the tree:
 
 - 🟢 Green: succeeded (`✓`).
-- 🟡 Yellow: running (`▶`), and a context use of 80% or more of `max_context=`.
+- 🟡 Yellow: running (`▶`), and a context at its limit. Without `context_window=`, a context at 80% of `max_context=`.
 - 🔴 Red: failed (`✗`), a job that died, stopped or is stale, and the error of an action.
 - ⚪ Gray: pending (`○`), skipped (`-`) or not run (`·`).
 
@@ -448,8 +436,9 @@ does not use is `null`:
 - `step` and `max_steps`, `iteration` and `max_iterations` (`autonomous`),
   `turn` and `max_turns` (`claude-agent`).
 - `tokens` and `token_budget`: the tokens that the run used, and its limit.
-- `context_tokens` and `context_limit`: the estimated tokens of the
-  conversation, and `max_context=`. `compactions` counts the summaries of
+- `context_tokens`, `context_limit` and `context_window`: the estimated
+  tokens of the conversation, the limit where the agent acts on it, and
+  `context_window=` of the profile. `compactions` counts the summaries of
   the context.
 - `tool_calls` and `last_tool`.
 - `last_check`: the last failure of a success check or of the output
@@ -464,7 +453,8 @@ failed check writes at once.
 job, and 2 if it finds no run.
 
 Each run also writes `events.jsonl`, with one JSON line and a timestamp
-for each change. The agent events are `compacted` and `check_failed`. Atama keeps the 20 newest runs. To keep another number,
+for each change. The agent events are `compacted`, `check_failed`,
+`context_full` and `handoff`. Atama keeps the 20 newest runs. To keep another number,
 add `--keep-runs <n>` to the job command. To use another state directory,
 set `ATAMA_STATE_DIR`, for both the job and `atama status`.
 

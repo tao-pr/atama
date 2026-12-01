@@ -167,9 +167,11 @@ pub struct AgentState {
     /// The tokens that the run used, and its token budget.
     pub tokens: u64,
     pub token_budget: Option<u64>,
-    /// The estimated tokens of the conversation, and the context limit.
+    /// The estimated tokens of the conversation, the limit at which the
+    /// agent acts on its context, and the context window of the model.
     pub context_tokens: Option<u64>,
     pub context_limit: Option<u64>,
+    pub context_window: Option<u64>,
     /// The number of times that the agent compacted its context.
     pub compactions: u32,
     /// The number of tool calls, and the name of the last tool.
@@ -216,6 +218,7 @@ impl AgentState {
             "token_budget": self.token_budget,
             "context_tokens": self.context_tokens,
             "context_limit": self.context_limit,
+            "context_window": self.context_window,
             "compactions": self.compactions,
             "tool_calls": self.tool_calls,
             "last_tool": self.last_tool,

@@ -918,6 +918,7 @@ fn profile(base_url: &str) -> ModelProfile {
         token_budget: None,
         thinking: None,
         effort: None,
+        context_window: None,
     }
 }
 

@@ -259,6 +259,7 @@ fn profile() -> ModelProfile {
         token_budget: None,
         thinking: None,
         effort: Some("high".into()),
+        context_window: None,
     }
 }
 
@@ -1028,6 +1029,7 @@ impl ChatClient for MockJudge {
             content: Some(json!({"pass": pass, "reason": reason}).to_string()),
             tool_calls: vec![],
             tokens: Some(tokens),
+            prompt_tokens: None,
         })
     }
 }
@@ -1130,6 +1132,7 @@ fn the_judge_uses_the_profile_of_judge_model() {
         token_budget: None,
         thinking: Some(false),
         effort: None,
+        context_window: None,
     };
     // A profile without an API key makes a client, and a run with no call
     // that waits does not ask it.
@@ -1182,6 +1185,7 @@ fn reports_the_session_turns_tokens_tools_and_checks() {
         event(
             json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60, "output_tokens": 40}}),
         ),
+        compacted("c1"),
         message("m1", "First try."),
         idle("i1", "end_turn"),
         message("m2", "Second try."),
@@ -1212,7 +1216,58 @@ fn reports_the_session_turns_tokens_tools_and_checks() {
     assert_eq!(agent["tool_calls"], 1);
     assert_eq!(agent["last_tool"], "local_echo");
     assert_eq!(agent["last_check"], "exit status: 1 / run 1");
+    assert_eq!(agent["compactions"], 1);
     let events = fs::read_to_string(progress.dir().unwrap().join(EVENTS_FILE)).unwrap();
     assert_eq!(events.matches("\"check_failed\"").count(), 1);
+    assert_eq!(events.matches("\"compacted\"").count(), 1);
     fs::remove_dir_all(dir).unwrap();
+}
+
+fn compacted(id: &str) -> Item {
+    event(json!({"type": "agent.thread_context_compacted", "id": id}))
+}
+
+#[test]
+fn counts_the_compactions_of_the_server_up_to_max_compactions() {
+    let api = MockApi::with_streams(vec![vec![
+        compacted("c1"),
+        compacted("c2"),
+        message("m1", "done"),
+        idle("i1", "end_turn"),
+    ]]);
+    assert_eq!(
+        run("compact-ok", &api, &["task=Work.", "max_compactions=2"]).unwrap(),
+        "done"
+    );
+
+    let api = MockApi::with_streams(vec![vec![
+        compacted("c1"),
+        compacted("c2"),
+        compacted("c3"),
+    ]]);
+    let error = run("compact-max", &api, &["task=Work.", "max_compactions=2"]).unwrap_err();
+    assert!(
+        error.ends_with(
+            "the session `sesn_1` compacted its context 3 times, more than `max_compactions=2`"
+        ),
+        "{error}"
+    );
+    assert_eq!(api.sent().last().unwrap()["type"], "user.interrupt");
+}
+
+#[test]
+fn handoff_and_stop_end_the_run_at_the_first_compaction() {
+    for answer in ["handoff", "stop"] {
+        let api = MockApi::with_streams(vec![vec![compacted("c1"), message("m1", "late")]]);
+        let option = format!("on_context_full={answer}");
+        let error = run(&format!("compact-{answer}"), &api, &["task=Work.", &option]).unwrap_err();
+        assert!(
+            error.ends_with(&format!(
+                "the session `sesn_1` compacted its context, and `on_context_full={answer}` \
+                 ends the run"
+            )),
+            "{error}"
+        );
+        assert_eq!(api.sent().last().unwrap()["type"], "user.interrupt");
+    }
 }

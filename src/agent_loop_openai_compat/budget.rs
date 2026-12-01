@@ -40,6 +40,25 @@ pub enum StopReason {
     Time { max: Duration },
     /// The guard blocked the most tool calls that the run can have.
     Violations { max: u32, reason: String },
+    /// The context of about `used` tokens is over its limit of `limit`.
+    Context {
+        used: u64,
+        limit: u64,
+        why: ContextStop,
+    },
+}
+
+/// Why a full context stops a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextStop {
+    /// `on_context_full=stop`.
+    Full,
+    /// The run already compacted its context `max` times
+    /// (`max_compactions=`).
+    Compactions { max: u32 },
+    /// The first request, the task and the input alone, is over the limit,
+    /// so no summary can make it shorter.
+    FirstRequest,
 }
 
 impl RunBudget {
@@ -200,6 +219,21 @@ impl StopReason {
                 "`{label}` made {max} tool calls that break its guardrails, the last reason: \
                  {reason}"
             ),
+            StopReason::Context { used, limit, why } => match why {
+                ContextStop::Full => format!(
+                    "`{label}` stopped, because its context of about {used} tokens is over its \
+                     limit of {limit} (`on_context_full=stop`)"
+                ),
+                ContextStop::Compactions { max } => format!(
+                    "`{label}` stopped, because its context of about {used} tokens is over its \
+                     limit of {limit} again, after {max} compactions (`max_compactions={max}`)"
+                ),
+                ContextStop::FirstRequest => format!(
+                    "`{label}` cannot start, because its task and input are about {used} tokens, \
+                     more than its context limit of {limit}. Shorten the input, or raise \
+                     `context_window=` or `context_threshold=`"
+                ),
+            },
         }
     }
 }

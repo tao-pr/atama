@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::context::{self, ContextPolicy};
 use crate::actor::AgentType;
 use crate::profile::ModelProfile;
 use crate::tools::{Autonomy, OnAsk};
@@ -31,11 +32,14 @@ pub const DEFAULT_EXPERTISE: &str = "general";
 pub const DEFAULT_SUMMARIZER_PROMPT: &str = "Summarize the input.";
 
 /// Options of an agent action.
-const OPTION_KEYS: [&str; 21] = [
+const OPTION_KEYS: [&str; 24] = [
     "model",
     "max_steps",
     "token_budget",
     "max_context",
+    "context_threshold",
+    "on_context_full",
+    "max_compactions",
     "task",
     "thinking",
     "output_schema",
@@ -60,7 +64,9 @@ const OPTION_KEYS: [&str; 21] = [
 ///
 /// Each param is one option. Every agent type needs `model=<profile>`, the
 /// name of a [`ModelProfile`] of the job, and takes `task=<text>`,
-/// `max_steps=<n>`, `token_budget=<n>`, `max_context=<n>`, `thinking=<true|false>` and
+/// `max_steps=<n>`, `token_budget=<n>`, `max_context=<n>`,
+/// `context_threshold=<percent>`, `on_context_full=<compact|handoff|stop>`,
+/// `max_compactions=<n>`, `thinking=<true|false>` and
 /// `output_schema=<name|path>` (see [`crate::schema`]). A `summarizer` agent also takes `expertise=<text>` and
 /// `max_output=<size>` (see [`SummarizerOptions`]). In the job file, a value
 /// can be in double quotes, so that it can have spaces, as in
@@ -85,6 +91,10 @@ pub struct AgentConfig {
     /// summary (see [`crate::agent_loop_openai_compat::context`]). `None`,
     /// the default, never summarizes.
     pub max_context: Option<u64>,
+    /// The limit of the context and what the loop does at it, from
+    /// `context_window=` of the profile, `max_context=`,
+    /// `context_threshold=`, `on_context_full=` and `max_compactions=`.
+    pub context: ContextPolicy,
     /// The options of a `summarizer` agent. `None` for other agent types.
     pub summarizer: Option<SummarizerOptions>,
     /// The task, the instruction for the model.
@@ -561,6 +571,9 @@ struct Values {
     max_steps: Option<String>,
     token_budget: Option<String>,
     max_context: Option<String>,
+    context_threshold: Option<String>,
+    on_context_full: Option<String>,
+    max_compactions: Option<String>,
     task: Option<String>,
     thinking: Option<String>,
     output_schema: Option<String>,
@@ -589,6 +602,9 @@ impl Values {
                 "max_steps" => &mut values.max_steps,
                 "token_budget" => &mut values.token_budget,
                 "max_context" => &mut values.max_context,
+                "context_threshold" => &mut values.context_threshold,
+                "on_context_full" => &mut values.on_context_full,
+                "max_compactions" => &mut values.max_compactions,
                 "task" => &mut values.task,
                 "thinking" => &mut values.thinking,
                 "output_schema" => &mut values.output_schema,
@@ -646,6 +662,9 @@ impl AgentConfig {
             max_steps,
             token_budget,
             max_context,
+            context_threshold,
+            on_context_full,
+            max_compactions,
             task,
             thinking,
             output_schema,
@@ -717,6 +736,45 @@ impl AgentConfig {
             .transpose()?;
         let name = model.ok_or_else(|| crate::profile::missing_model(agent))?;
         let profile = named_profile(&name, profile)?;
+        let context = ContextPolicy {
+            window: profile.context_window,
+            threshold: context_threshold
+                .as_deref()
+                .map(context::parse_threshold)
+                .transpose()?
+                .unwrap_or(context::DEFAULT_CONTEXT_THRESHOLD),
+            max_context,
+            on_full: on_context_full
+                .as_deref()
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or_default(),
+            max_compactions: max_compactions
+                .as_deref()
+                .map(|value| positive("max_compactions", value))
+                .transpose()?
+                .unwrap_or(context::DEFAULT_MAX_COMPACTIONS),
+        };
+        if context_threshold.is_some() && profile.context_window.is_none() {
+            return Err(format!(
+                "`context_threshold=` needs `context_window=<n>` in model profile `{}`",
+                profile.name
+            ));
+        }
+        if context.limit().is_none()
+            && let Some(key) = [
+                ("on_context_full", &on_context_full),
+                ("max_compactions", &max_compactions),
+            ]
+            .into_iter()
+            .find_map(|(key, value)| value.is_some().then_some(key))
+        {
+            return Err(format!(
+                "`{key}=` needs a context limit: `max_context=<n>`, or `context_window=<n>` in \
+                 model profile `{}`",
+                profile.name
+            ));
+        }
         let api_key = read_api_key(profile, env)?;
         Ok(AgentConfig {
             profile: profile.name.clone(),
@@ -726,6 +784,7 @@ impl AgentConfig {
             max_steps,
             token_budget: token_budget.or(profile.token_budget),
             max_context,
+            context,
             summarizer,
             task: task.unwrap_or_default(),
             thinking: thinking.or(profile.thinking),
@@ -770,6 +829,17 @@ impl AgentConfig {
         }
         if let Some(max) = self.max_context {
             summary.push_str(&format!("\nmax_context: {max}"));
+        }
+        if let Some(limit) = self.context.limit() {
+            let window = self
+                .context
+                .window
+                .map_or("not set".to_string(), |window| window.to_string());
+            summary.push_str(&format!(
+                "\ncontext_window: {window}\ncontext_threshold: {}%\ncontext limit: {limit}\n\
+                 on_context_full: {}\nmax_compactions: {}",
+                self.context.threshold, self.context.on_full, self.context.max_compactions
+            ));
         }
         if let Some(thinking) = self.thinking {
             summary.push_str(&format!("\nthinking: {thinking}"));
