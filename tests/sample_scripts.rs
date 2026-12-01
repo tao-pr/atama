@@ -392,3 +392,81 @@ fn check_gguf_md_passes_only_if_each_name_is_in_the_file() {
     assert_eq!(check(), (Some(0), String::new()));
     fs::remove_dir_all(dir).unwrap();
 }
+
+const SLOW_STEP_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/slow_step.sh");
+
+const FAIL_ONCE_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/fail_once.sh");
+
+/// Runs the slow step script with `args`, `input` on stdin, and
+/// `SLOW_STEP_SECONDS` set to `seconds`, or not set.
+fn slow_step(args: &[&str], input: &str, seconds: Option<&str>) -> Output {
+    let mut command = Command::new(SLOW_STEP_SCRIPT);
+    command
+        .args(args)
+        .env_remove("SLOW_STEP_SECONDS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(seconds) = seconds {
+        command.env("SLOW_STEP_SECONDS", seconds);
+    }
+    let mut child = command.spawn().expect("cannot start the script");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn slow_step_prints_a_start_and_a_done_line() {
+    let output = slow_step(&["0", "download"], "", None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "download: started\ndownload: done after 0s\n"
+    );
+}
+
+#[test]
+fn slow_step_reads_the_label_from_stdin() {
+    let output = slow_step(&["0", "-"], "alpha\nbeta\n", None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "alpha: started\nalpha: done after 0s\n"
+    );
+}
+
+#[test]
+fn slow_step_seconds_replaces_the_wait() {
+    let start = std::time::Instant::now();
+    let output = slow_step(&["30", "test"], "", Some("0"));
+    assert!(output.status.success(), "{output:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("done after 0s\n"));
+}
+
+#[test]
+fn slow_step_fails_on_bad_arguments() {
+    let output = slow_step(&["soon", "test"], "", None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must be a whole number"));
+    let output = slow_step(&[], "", None);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn fail_once_fails_at_the_first_run_only() {
+    let dir = temp_dir("fail-once");
+    let marker = dir.join("sub/upload.marker");
+    let first = run(FAIL_ONCE_SCRIPT, &[marker.as_os_str()], "");
+    assert_eq!(first.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&first.stderr).contains("failed on purpose"));
+    assert!(marker.exists());
+    let second = run(FAIL_ONCE_SCRIPT, &[marker.as_os_str()], "");
+    assert!(second.status.success(), "{second:?}");
+    fs::remove_dir_all(dir).unwrap();
+}

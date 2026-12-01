@@ -960,3 +960,51 @@ fn status_watch_clears_the_screen_and_colors_in_a_terminal() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn sample_long_running_job_retries_the_flaky_task_and_skips_the_cleanup() {
+    // Run the sample in a temporary directory, with its helper scripts,
+    // because it writes to `./output/long_running`.
+    let (dir, job) = job_in_temp_dir(
+        "long-running",
+        include_str!("../jobs/sample_long_running.md"),
+    );
+    let scripts = dir.join("jobs/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    for name in ["slow_step.sh", "fail_once.sh"] {
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/");
+        fs::copy(format!("{source}{name}"), scripts.join(name)).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .current_dir(&dir)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .env("SLOW_STEP_SECONDS", "0")
+        .output()
+        .expect("failed to run atama binary");
+    let stdout = strip_timestamps(&String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("[Upload] retry 1 of 2\n"),
+        "stdout was: {stdout}"
+    );
+    assert!(
+        stdout.contains("[Clean up after a failure] skipped (begin_if not met)\n"),
+        "stdout was: {stdout}"
+    );
+    for item in ["alpha", "beta", "gamma", "delta"] {
+        assert!(
+            stdout.contains(&format!("[Process items] | {item}: done after 0s\n")),
+            "stdout was: {stdout}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("output/long_running/report.txt")).unwrap(),
+        "report: started\nreport: done after 0s\n"
+    );
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(state["tasks"][4]["attempts"], 2);
+    assert_eq!(state["tasks"][5]["status"], "skipped");
+    fs::remove_dir_all(dir).unwrap();
+}
