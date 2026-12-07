@@ -470,3 +470,141 @@ fn fail_once_fails_at_the_first_run_only() {
     assert!(second.status.success(), "{second:?}");
     fs::remove_dir_all(dir).unwrap();
 }
+
+const CHECK_TOOLKIT_SCRIPT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/check_toolkit.py");
+
+const COMPARE_LOOPS_SCRIPT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/compare_loops.sh");
+
+/// A module that passes every case of `check_toolkit.py`.
+const TOOLKIT_REFERENCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/toolkit_reference.py"
+);
+
+/// Whether `python3` is installed. The checker of the loops sample needs it.
+fn has_python3() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn check_toolkit(module: &Path) -> Output {
+    run(CHECK_TOOLKIT_SCRIPT, &[module.as_os_str()], "")
+}
+
+/// The reference module, with `slugify` that keeps its hyphens at the ends
+/// and `wrap` that returns its text: 8 of the 30 cases fail.
+fn broken_toolkit(dir: &Path) -> PathBuf {
+    let text = fs::read_to_string(TOOLKIT_REFERENCE)
+        .unwrap()
+        .replace(".strip(\"-\")", "")
+        + "def wrap(t, w): return t\n";
+    let path = dir.join("broken.py");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn check_toolkit_passes_the_reference_module() {
+    if !has_python3() {
+        return;
+    }
+    let output = check_toolkit(Path::new(TOOLKIT_REFERENCE));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "passed 30 of 30\n");
+}
+
+#[test]
+fn check_toolkit_prints_the_first_failures() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("check-toolkit");
+    fs::create_dir_all(&dir).unwrap();
+    let output = check_toolkit(&broken_toolkit(&dir));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "passed 22 of 30");
+    assert_eq!(
+        lines[1],
+        "FAIL slugify('Hello, World!') returned 'hello-world-', expected 'hello-world'"
+    );
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert_eq!(lines[4], "... and 5 more");
+
+    // Two runs print the same text, so that the long loop sees a stall.
+    assert_eq!(check_toolkit(&broken_toolkit(&dir)).stdout, output.stdout);
+
+    let missing = check_toolkit(&dir.join("missing.py"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("does not exist"));
+
+    fs::write(dir.join("bad.py"), "def (\n").unwrap();
+    let bad = check_toolkit(&dir.join("bad.py"));
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("does not load: SyntaxError"));
+
+    fs::write(dir.join("empty.py"), "").unwrap();
+    let empty = String::from_utf8_lossy(&check_toolkit(&dir.join("empty.py")).stdout).to_string();
+    assert!(empty.contains("passed 0 of 30"), "{empty}");
+    assert!(empty.contains("FAIL to_roman is not defined"), "{empty}");
+
+    let usage = run(CHECK_TOOLKIT_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn compare_loops_prints_both_scores_and_the_diff() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("compare-loops");
+    fs::create_dir_all(&dir).unwrap();
+    let broken = broken_toolkit(&dir);
+    let reference = Path::new(TOOLKIT_REFERENCE);
+    let output = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[broken.as_os_str(), reference.as_os_str()],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for part in [
+        "== normal loop:",
+        "passed 22 of 30",
+        "== long loop:",
+        "passed 30 of 30",
+        "== diff -u",
+        "-def wrap(t, w): return t",
+    ] {
+        assert!(stdout.contains(part), "{part}: {stdout}");
+    }
+
+    let same = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[reference.as_os_str(), reference.as_os_str()],
+        "",
+    );
+    assert!(String::from_utf8_lossy(&same.stdout).contains("The two files are the same."));
+
+    // A missing module is a result, not an error.
+    let missing = dir.join("missing.py");
+    let output = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[missing.as_os_str(), reference.as_os_str()],
+        "",
+    );
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("no file"), "{stdout}");
+    assert!(stdout.contains("there is no diff"), "{stdout}");
+
+    let usage = run(COMPARE_LOOPS_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}

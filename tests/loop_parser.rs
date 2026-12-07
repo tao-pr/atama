@@ -216,3 +216,49 @@ fn the_check_can_come_from_the_budget_block() {
         }
     ));
 }
+
+#[test]
+fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
+    let (job, warnings) =
+        parse_job_with_warnings(include_str!("../jobs/sample_loops.md")).expect("job should parse");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(names, ["Prepare", "Normal loop", "Long loop", "Compare"]);
+
+    let Actor::AgentTool { params, .. } = &job.tasks[1].actions[0] else {
+        panic!("not an agent: {:?}", job.tasks[1].actions[0]);
+    };
+    assert!(
+        params.contains(&"max_iterations=3".to_string()),
+        "{params:?}"
+    );
+    assert!(params.iter().any(|p| p.contains("normal_toolkit.py")));
+
+    let Actor::Looped { inner, block, .. } = &job.tasks[2].actions[0] else {
+        panic!("not a loop: {:?}", job.tasks[2].actions[0]);
+    };
+    assert_eq!(block.name, "until-done");
+    assert_eq!(block.max_rounds, 30);
+    assert_eq!(block.max_time, Duration::from_secs(3 * 3600));
+    assert_eq!(block.on_stall, atama::loop_block::OnStall::Continue);
+    assert_eq!(block.total_token_budget, Some(2_000_000));
+    assert_eq!(block.pause, Duration::from_secs(5));
+    assert!(
+        block
+            .success_check
+            .as_deref()
+            .unwrap()
+            .ends_with("long_toolkit.py")
+    );
+    let Actor::AgentTool { params, .. } = inner.as_ref() else {
+        panic!("not an agent: {inner:?}");
+    };
+    assert!(
+        params.contains(&"max_context=12000".to_string()),
+        "{params:?}"
+    );
+
+    // Both agents get the same task, except for the path of the module.
+    let task = |actor: &Actor| actor.task().replace("normal_", "").replace("long_", "");
+    assert_eq!(task(&job.tasks[1].actions[0]), task(inner));
+}
