@@ -570,7 +570,11 @@ fn compare_loops_prints_both_scores_and_the_diff() {
     let checker = Path::new(CHECK_TOOLKIT_SCRIPT);
     let output = run(
         COMPARE_LOOPS_SCRIPT,
-        &[checker.as_os_str(), broken.as_os_str(), reference.as_os_str()],
+        &[
+            checker.as_os_str(),
+            broken.as_os_str(),
+            reference.as_os_str(),
+        ],
         "",
     );
     assert!(output.status.success(), "{output:?}");
@@ -692,7 +696,10 @@ fn check_spheres_prints_the_first_failures() {
 
     fs::write(dir.join("empty.html"), "").unwrap();
     let empty = String::from_utf8_lossy(&check_spheres(&dir.join("empty.html")).stdout).to_string();
-    assert!(empty.contains("FAIL the file is not an HTML document"), "{empty}");
+    assert!(
+        empty.contains("FAIL the file is not an HTML document"),
+        "{empty}"
+    );
 
     let usage = run(CHECK_SPHERES_SCRIPT, &[], "");
     assert_eq!(usage.status.code(), Some(2));

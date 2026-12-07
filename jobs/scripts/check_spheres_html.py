@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the HTML file of jobs/sample_autonomous_loops.md.
+"""Checks the HTML file of jobs/sample_autonomous_loop_render_html_graphics.md.
 
 Usage: check_spheres_html.py <path of the HTML file>
 

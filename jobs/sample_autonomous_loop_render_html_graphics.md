@@ -13,7 +13,7 @@ pause: 5s
 handoff: summary
 ```
 
-# Sample autonomous loops
+# Sample autonomous loop: render HTML graphics
 
 Two `autonomous` agents get the same task from
 `jobs/tasks/rotating_spheres_task.md`: write one self-contained HTML file
@@ -74,7 +74,7 @@ directory at a time.
 To run the job, and to watch the rounds in a second terminal:
 
 ```bash
-cargo run -- jobs/sample_autonomous_loops.md
+cargo run -- jobs/sample_autonomous_loop_render_html_graphics.md
 
 # In a second terminal
 cargo run -- status --tree --watch

@@ -219,8 +219,10 @@ fn the_check_can_come_from_the_budget_block() {
 
 #[test]
 fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
-    let (job, warnings) =
-        parse_job_with_warnings(include_str!("../jobs/sample_autonomous_loops.md")).expect("job should parse");
+    let (job, warnings) = parse_job_with_warnings(include_str!(
+        "../jobs/sample_autonomous_loop_render_html_graphics.md"
+    ))
+    .expect("job should parse");
     assert!(warnings.is_empty(), "{warnings:?}");
     let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
     assert_eq!(names, ["Prepare", "Normal loop", "Long loop", "Compare"]);
@@ -264,7 +266,10 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
         let Actor::ReadFile { path } = &task.actions[0] else {
             panic!("not read_file: {:?}", task.actions[0]);
         };
-        assert_eq!(path.as_deref(), Some("./jobs/tasks/rotating_spheres_task.md"));
+        assert_eq!(
+            path.as_deref(),
+            Some("./jobs/tasks/rotating_spheres_task.md")
+        );
     }
     let task = |actor: &Actor| actor.task().replace("normal_", "").replace("long_", "");
     assert_eq!(task(&job.tasks[1].actions[1]), task(inner));

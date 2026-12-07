@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compares the results of the two loops of jobs/sample_autonomous_loops.md.
+# Compares the results of the two loops of jobs/sample_autonomous_loop_render_html_graphics.md.
 #
 # Usage: compare_loops.sh <checker> <file of the normal loop> <file of the long loop>
 #

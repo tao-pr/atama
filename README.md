@@ -87,7 +87,7 @@ Following is more advanced agent workflows.
 - [**jobs/auto_model_research.md**](jobs/auto_model_research.md): research how frontier models and
   small GGUF models for Ollama handle tool calls, structured output and text analysis. Runs on a
   CPU machine. Needs Ollama with `local-spark2`, `OPENAI_API_KEY`, `TAVILY_API_KEY` and `jq`.
-- [**jobs/sample_autonomous_loops.md**](jobs/sample_autonomous_loops.md): gives the same coding task to a normal loop,
+- [**jobs/sample_autonomous_loop_render_html_graphics.md**](jobs/sample_autonomous_loop_render_html_graphics.md): gives the same coding task to a normal loop,
   the 3 iterations of one `autonomous` run, and to a long loop with `loop=`, which runs rounds
   until a checker passes. The task is one self-contained HTML file with rotating 3D axes and
   random spheres. Then it prints the score of each file and their diff. Needs macOS, Ollama on
