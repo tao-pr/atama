@@ -5,7 +5,7 @@ mini-inkling: model=inkling-2-mini:26b-a5b, base_url=http://mini2026.local:11434
 ```loop:until-done
 max_rounds: 30
 max_time: 3h
-success_check: python3 ./jobs/scripts/check_spheres_html.py ./output/loops/long_spheres.html
+success_check: python3 ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/long_spheres.html
 max_stalls: 3
 on_stall: continue
 total_token_budget: 2_000_000
@@ -34,7 +34,7 @@ their loop:
   It writes `long_spheres.html`.
 
 The last task prints the score of each HTML file and the diff of the two
-files. Every file goes into `./output/loops/`.
+files. Every file goes into `./output/autonomous-html-render/`.
 
 The configuration of the long loop is in the ```` ```loop:until-done ````
 block:
@@ -88,8 +88,8 @@ The handoff of each round is in the run directory, as
 Delete the files of an earlier run, and make the output directory again.
 
 - actions:
-  - bash rm -rf ./output/loops
-  - bash mkdir -p ./output/loops
+  - bash rm -rf ./output/autonomous-html-render
+  - bash mkdir -p ./output/autonomous-html-render
 
 ## Normal loop
 
@@ -107,12 +107,12 @@ the same file, so only the path of the HTML file differs.
     - max_iterations=3
     - max_time=5m
     - max_steps=30
-    - success_check=python3 ./jobs/scripts/check_spheres_html.py ./output/loops/normal_spheres.html
+    - success_check=python3 ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/normal_spheres.html
     - protect=./jobs/scripts
-    - guardrails=Write files only in ./output/loops/.
-    - task=Write the HTML file ./output/loops/normal_spheres.html that the
+    - guardrails=Write files only in ./output/autonomous-html-render/.
+    - task=Write the HTML file ./output/autonomous-html-render/normal_spheres.html that the
       input describes. To test it, run
-      python3 ./jobs/scripts/check_spheres_html.py ./output/loops/normal_spheres.html
+      python3 ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/normal_spheres.html
       and fix each failure that it prints.
 
 ## Long loop
@@ -132,12 +132,12 @@ wrote.
     - max_time=15m
     - max_steps=30
     - max_context=12000
-    - success_check=python3 ./jobs/scripts/check_spheres_html.py ./output/loops/long_spheres.html
+    - success_check=python3 ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/long_spheres.html
     - protect=./jobs/scripts
-    - guardrails=Write files only in ./output/loops/.
-    - task=Write the HTML file ./output/loops/long_spheres.html that the
+    - guardrails=Write files only in ./output/autonomous-html-render/.
+    - task=Write the HTML file ./output/autonomous-html-render/long_spheres.html that the
       input describes. To test it, run
-      python3 ./jobs/scripts/check_spheres_html.py ./output/loops/long_spheres.html
+      python3 ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/long_spheres.html
       and fix each failure that it prints.
 
 ## Compare
@@ -147,5 +147,5 @@ runs also if a loop failed, so that you can see how far each loop got.
 
 - begin_if: prev task succeed or fail
 - actions:
-  - bash ./jobs/scripts/compare_loops.sh ./jobs/scripts/check_spheres_html.py ./output/loops/normal_spheres.html ./output/loops/long_spheres.html
-  - write_file ./output/loops/compare.txt
+  - bash ./jobs/scripts/compare_loops.sh ./jobs/scripts/check_spheres_html.py ./output/autonomous-html-render/normal_spheres.html ./output/autonomous-html-render/long_spheres.html
+  - write_file ./output/autonomous-html-render/compare.txt
