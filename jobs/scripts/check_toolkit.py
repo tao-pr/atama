@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks the toolkit module of jobs/sample_loops.md.
+"""Checks the toolkit module of jobs/tasks/toolkit_task.md.
 
 Usage: check_toolkit.py <path of the module>
 

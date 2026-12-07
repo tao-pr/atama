@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Compares the toolkit modules of the two loops of jobs/sample_loops.md.
+# Compares the results of the two loops of jobs/sample_autonomous_loops.md.
 #
-# Usage: compare_loops.sh <module of the normal loop> <module of the long loop>
+# Usage: compare_loops.sh <checker> <file of the normal loop> <file of the long loop>
 #
-# Prints the score of each module with check_toolkit.py, its size, and then
-# the differences between the two files. Always exits with 0, because a
-# missing or failing module is a result to show, not an error.
+# Prints the score of each file with the checker, a Python script such as
+# check_spheres_html.py, its size, and then the differences between the two
+# files. Always exits with 0, because a missing or failing file is a result
+# to show, not an error.
 
 set -u
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: compare_loops.sh <normal module> <long module>" >&2
+if [ "$#" -ne 3 ]; then
+    echo "usage: compare_loops.sh <checker> <normal file> <long file>" >&2
     exit 2
 fi
 
-checker="$(dirname "$0")/check_toolkit.py"
+checker="$1"
+shift
 
 for label_and_file in "normal loop:$1" "long loop:$2"; do
     label="${label_and_file%%:*}"

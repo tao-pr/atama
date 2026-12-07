@@ -220,7 +220,7 @@ fn the_check_can_come_from_the_budget_block() {
 #[test]
 fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     let (job, warnings) =
-        parse_job_with_warnings(include_str!("../jobs/sample_loops.md")).expect("job should parse");
+        parse_job_with_warnings(include_str!("../jobs/sample_autonomous_loops.md")).expect("job should parse");
     assert!(warnings.is_empty(), "{warnings:?}");
     let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
     assert_eq!(names, ["Prepare", "Normal loop", "Long loop", "Compare"]);
@@ -232,7 +232,7 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
         params.contains(&"max_iterations=3".to_string()),
         "{params:?}"
     );
-    assert!(params.iter().any(|p| p.contains("normal_toolkit.py")));
+    assert!(params.iter().any(|p| p.contains("normal_spheres.html")));
 
     let Actor::Looped { inner, block, .. } = &job.tasks[2].actions[1] else {
         panic!("not a loop: {:?}", job.tasks[2].actions[1]);
@@ -248,7 +248,7 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
             .success_check
             .as_deref()
             .unwrap()
-            .ends_with("long_toolkit.py")
+            .ends_with("long_spheres.html")
     );
     let Actor::AgentTool { params, .. } = inner.as_ref() else {
         panic!("not an agent: {inner:?}");
@@ -259,12 +259,12 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     );
 
     // Both agents read the same task file, and their tasks differ only in
-    // the path of the module.
+    // the path of the HTML file.
     for task in [&job.tasks[1], &job.tasks[2]] {
         let Actor::ReadFile { path } = &task.actions[0] else {
             panic!("not read_file: {:?}", task.actions[0]);
         };
-        assert_eq!(path.as_deref(), Some("./jobs/tasks/toolkit_task.md"));
+        assert_eq!(path.as_deref(), Some("./jobs/tasks/rotating_spheres_task.md"));
     }
     let task = |actor: &Actor| actor.task().replace("normal_", "").replace("long_", "");
     assert_eq!(task(&job.tasks[1].actions[1]), task(inner));

@@ -567,9 +567,10 @@ fn compare_loops_prints_both_scores_and_the_diff() {
     fs::create_dir_all(&dir).unwrap();
     let broken = broken_toolkit(&dir);
     let reference = Path::new(TOOLKIT_REFERENCE);
+    let checker = Path::new(CHECK_TOOLKIT_SCRIPT);
     let output = run(
         COMPARE_LOOPS_SCRIPT,
-        &[broken.as_os_str(), reference.as_os_str()],
+        &[checker.as_os_str(), broken.as_os_str(), reference.as_os_str()],
         "",
     );
     assert!(output.status.success(), "{output:?}");
@@ -587,7 +588,11 @@ fn compare_loops_prints_both_scores_and_the_diff() {
 
     let same = run(
         COMPARE_LOOPS_SCRIPT,
-        &[reference.as_os_str(), reference.as_os_str()],
+        &[
+            checker.as_os_str(),
+            reference.as_os_str(),
+            reference.as_os_str(),
+        ],
         "",
     );
     assert!(String::from_utf8_lossy(&same.stdout).contains("The two files are the same."));
@@ -596,7 +601,11 @@ fn compare_loops_prints_both_scores_and_the_diff() {
     let missing = dir.join("missing.py");
     let output = run(
         COMPARE_LOOPS_SCRIPT,
-        &[missing.as_os_str(), reference.as_os_str()],
+        &[
+            checker.as_os_str(),
+            missing.as_os_str(),
+            reference.as_os_str(),
+        ],
         "",
     );
     assert!(output.status.success());
@@ -606,5 +615,111 @@ fn compare_loops_prints_both_scores_and_the_diff() {
 
     let usage = run(COMPARE_LOOPS_SCRIPT, &[], "");
     assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const CHECK_SPHERES_SCRIPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/jobs/scripts/check_spheres_html.py"
+);
+
+/// An HTML file that passes every check of `check_spheres_html.py`.
+const SPHERES_REFERENCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/spheres_reference.html"
+);
+
+fn check_spheres(file: &Path) -> Output {
+    run(CHECK_SPHERES_SCRIPT, &[file.as_os_str()], "")
+}
+
+/// The reference file with an external script, an image and no
+/// `Math.random`: 5 of the 20 checks fail.
+fn broken_spheres(dir: &Path) -> PathBuf {
+    let text = fs::read_to_string(SPHERES_REFERENCE)
+        .unwrap()
+        .replace(
+            "<body>",
+            "<body><script src=\"https://cdn.example/three.js\"></script><img src=\"a.png\">",
+        )
+        .replace("Math.random", "Math.rand");
+    let path = dir.join("broken.html");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn check_spheres_passes_the_reference_file() {
+    if !has_python3() {
+        return;
+    }
+    let output = check_spheres(Path::new(SPHERES_REFERENCE));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "passed 20 of 20\n");
+}
+
+#[test]
+fn check_spheres_prints_the_first_failures() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("check-spheres");
+    fs::create_dir_all(&dir).unwrap();
+    let output = check_spheres(&broken_spheres(&dir));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "passed 15 of 20");
+    assert_eq!(lines[1], "FAIL a <script> loads an external file with src=");
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert_eq!(lines[4], "... and 2 more");
+
+    // Two runs print the same text, so that the long loop sees a stall.
+    assert_eq!(check_spheres(&broken_spheres(&dir)).stdout, output.stdout);
+
+    // An inline SVG namespace is a URL, but it loads nothing.
+    let svg = fs::read_to_string(SPHERES_REFERENCE).unwrap().replace(
+        "<canvas id=\"scene\"></canvas>",
+        "<canvas id=\"scene\"></canvas><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+    );
+    fs::write(dir.join("svg.html"), svg).unwrap();
+    let output = check_spheres(&dir.join("svg.html"));
+    assert!(output.status.success(), "{output:?}");
+
+    let missing = check_spheres(&dir.join("missing.html"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("does not exist"));
+
+    fs::write(dir.join("empty.html"), "").unwrap();
+    let empty = String::from_utf8_lossy(&check_spheres(&dir.join("empty.html")).stdout).to_string();
+    assert!(empty.contains("FAIL the file is not an HTML document"), "{empty}");
+
+    let usage = run(CHECK_SPHERES_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_spheres_finds_a_syntax_error_with_node() {
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !has_python3() || !has_node {
+        return;
+    }
+    let dir = temp_dir("check-spheres-syntax");
+    fs::create_dir_all(&dir).unwrap();
+    let text = fs::read_to_string(SPHERES_REFERENCE)
+        .unwrap()
+        .replace("const AXIS_LENGTH = 200;", "const AXIS_LENGTH = ;");
+    fs::write(dir.join("syntax.html"), text).unwrap();
+    let output = check_spheres(&dir.join("syntax.html"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("passed 19 of 20\n"), "{stdout}");
+    assert!(
+        stdout.contains("FAIL inline script 1 has invalid syntax: SyntaxError"),
+        "{stdout}"
+    );
     fs::remove_dir_all(dir).unwrap();
 }
