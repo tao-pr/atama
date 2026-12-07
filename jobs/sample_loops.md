@@ -15,8 +15,9 @@ handoff: summary
 
 # Normal loop and long loop
 
-Two `autonomous` agents get the same hard task: write a small Python
-module with five functions and their edge cases. A fixed script,
+Two `autonomous` agents get the same hard task from
+`jobs/tasks/toolkit_task.md`: write a small Python module with five
+functions and their edge cases. A fixed script,
 `jobs/scripts/check_toolkit.py`, runs 30 cases on the module. The two
 agents differ only in their loop:
 
@@ -88,7 +89,11 @@ One `autonomous` run with at most 3 iterations. A failed check goes back
 to the model as a message in the same conversation. If the module does
 not pass after 3 iterations, the task fails, and the job goes on.
 
+`read_file` gives the task file to the agent as its input. Both loops read
+the same file, so only the path of the module differs.
+
 - actions:
+  - read_file ./jobs/tasks/toolkit_task.md
   - agent:autonomous
     - model=local-qwen2
     - max_iterations=3
@@ -97,35 +102,21 @@ not pass after 3 iterations, the task fails, and the job goes on.
     - success_check=python3 ./jobs/scripts/check_toolkit.py ./output/loops/normal_toolkit.py
     - protect=./jobs/scripts
     - guardrails=Write files only in ./output/loops/.
-    - task=Write the Python module ./output/loops/normal_toolkit.py with
-      these five functions. Use only the standard library.
-      1. to_roman(n) returns the Roman numeral of n as a string, for n from
-      1 to 3999. Other values raise ValueError.
-      2. from_roman(s) returns the integer of a Roman numeral. It raises
-      ValueError for an empty string, for other letters, and for a numeral
-      that is not in the standard form, for example IIII or IC.
-      3. slugify(text) returns the text in lower case, with each run of
-      characters that are not ASCII letters or digits replaced by one
-      hyphen, and no hyphen at the start or the end.
-      4. parse_duration(text) returns the seconds of a duration such as
-      90s, 1h30m or 2h5s. The units are h, m and s, in this order, each
-      at most once. Other text, also an empty string, raises ValueError.
-      5. wrap(text, width) returns a list of lines. Each line has whole
-      words, separated by one space, and is at most width characters
-      long. A word longer than width is cut into parts of width
-      characters. An empty text gives an empty list.
-      To test the module, run
+    - task=Write the module ./output/loops/normal_toolkit.py that the input
+      describes. To test it, run
       python3 ./jobs/scripts/check_toolkit.py ./output/loops/normal_toolkit.py
       and fix each failure that it prints.
 
 ## Long loop
 
 The same task, in rounds of `loop=until-done`. Each round is a new
-`autonomous` run with at most 2 iterations. It starts with the task, the
-handoff of the earlier rounds, and the files that they wrote.
+`autonomous` run with at most 2 iterations. Its input is the task file
+and the handoff of the earlier rounds. It also sees the files that they
+wrote.
 
 - begin_if: prev task succeed or fail
 - actions:
+  - read_file ./jobs/tasks/toolkit_task.md
   - agent:autonomous
     - model=local-qwen2
     - loop=until-done
@@ -136,24 +127,8 @@ handoff of the earlier rounds, and the files that they wrote.
     - success_check=python3 ./jobs/scripts/check_toolkit.py ./output/loops/long_toolkit.py
     - protect=./jobs/scripts
     - guardrails=Write files only in ./output/loops/.
-    - task=Write the Python module ./output/loops/long_toolkit.py with
-      these five functions. Use only the standard library.
-      1. to_roman(n) returns the Roman numeral of n as a string, for n from
-      1 to 3999. Other values raise ValueError.
-      2. from_roman(s) returns the integer of a Roman numeral. It raises
-      ValueError for an empty string, for other letters, and for a numeral
-      that is not in the standard form, for example IIII or IC.
-      3. slugify(text) returns the text in lower case, with each run of
-      characters that are not ASCII letters or digits replaced by one
-      hyphen, and no hyphen at the start or the end.
-      4. parse_duration(text) returns the seconds of a duration such as
-      90s, 1h30m or 2h5s. The units are h, m and s, in this order, each
-      at most once. Other text, also an empty string, raises ValueError.
-      5. wrap(text, width) returns a list of lines. Each line has whole
-      words, separated by one space, and is at most width characters
-      long. A word longer than width is cut into parts of width
-      characters. An empty text gives an empty list.
-      To test the module, run
+    - task=Write the module ./output/loops/long_toolkit.py that the input
+      describes. To test it, run
       python3 ./jobs/scripts/check_toolkit.py ./output/loops/long_toolkit.py
       and fix each failure that it prints.
 

@@ -225,8 +225,8 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
     assert_eq!(names, ["Prepare", "Normal loop", "Long loop", "Compare"]);
 
-    let Actor::AgentTool { params, .. } = &job.tasks[1].actions[0] else {
-        panic!("not an agent: {:?}", job.tasks[1].actions[0]);
+    let Actor::AgentTool { params, .. } = &job.tasks[1].actions[1] else {
+        panic!("not an agent: {:?}", job.tasks[1].actions[1]);
     };
     assert!(
         params.contains(&"max_iterations=3".to_string()),
@@ -234,8 +234,8 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     );
     assert!(params.iter().any(|p| p.contains("normal_toolkit.py")));
 
-    let Actor::Looped { inner, block, .. } = &job.tasks[2].actions[0] else {
-        panic!("not a loop: {:?}", job.tasks[2].actions[0]);
+    let Actor::Looped { inner, block, .. } = &job.tasks[2].actions[1] else {
+        panic!("not a loop: {:?}", job.tasks[2].actions[1]);
     };
     assert_eq!(block.name, "until-done");
     assert_eq!(block.max_rounds, 30);
@@ -258,7 +258,14 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
         "{params:?}"
     );
 
-    // Both agents get the same task, except for the path of the module.
+    // Both agents read the same task file, and their tasks differ only in
+    // the path of the module.
+    for task in [&job.tasks[1], &job.tasks[2]] {
+        let Actor::ReadFile { path } = &task.actions[0] else {
+            panic!("not read_file: {:?}", task.actions[0]);
+        };
+        assert_eq!(path.as_deref(), Some("./jobs/tasks/toolkit_task.md"));
+    }
     let task = |actor: &Actor| actor.task().replace("normal_", "").replace("long_", "");
-    assert_eq!(task(&job.tasks[1].actions[0]), task(inner));
+    assert_eq!(task(&job.tasks[1].actions[1]), task(inner));
 }
