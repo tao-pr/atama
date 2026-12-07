@@ -337,7 +337,7 @@ cargo run -- --dry-run jobs/sample_api_calls.md
 cargo run -- --debug jobs/sample_agents.md
 
 # The same as `atama <file>`
-cargo run -- run jobs/sample_foreach.md
+cargo run -- run jobs/sample_long_running.md
 
 # Show usage
 cargo run -- --help
@@ -417,24 +417,25 @@ pending tasks whose `begin_if` can still be true. A shortened example:
 ```json
 {
   "run_id": "20261130-214345-71088",
-  "job": "Foreach sample",
+  "job": "Long running sample",
   "status": "running",
-  "elapsed_s": 1,
+  "elapsed_s": 30,
   "tasks": [
     { "id": "Prepare", "status": "succeeded", "attempts": 1, "elapsed_s": 0, "actions": ["..."] },
+    { "id": "Download", "status": "succeeded", "attempts": 1, "elapsed_s": 25, "actions": ["..."] },
     {
-      "id": "Describe each item",
+      "id": "Process items",
       "status": "running",
       "attempts": 1,
-      "elapsed_s": 1,
+      "elapsed_s": 5,
       "actions": [
-        { "index": 0, "action": "bash sleep 4", "status": "running", "elapsed_s": 1 },
-        { "index": 1, "action": "foreach bash awk ...", "status": "pending", "elapsed_s": null }
+        { "index": 0, "action": "bash printf %s\\n alpha beta gamma delta", "status": "succeeded", "elapsed_s": 0 },
+        { "index": 1, "action": "foreach bash ./jobs/scripts/slow_step.sh 8 -", "status": "running", "elapsed_s": 5 }
       ]
     },
-    { "id": "Save results", "status": "pending", "attempts": 0, "elapsed_s": null, "actions": ["..."] }
+    { "id": "Checks", "status": "pending", "attempts": 0, "elapsed_s": null, "actions": ["..."] }
   ],
-  "next": ["Save results"]
+  "next": ["Checks", "Upload", "Clean up after a failure", "Report"]
 }
 ```
 

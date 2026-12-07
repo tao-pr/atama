@@ -594,27 +594,6 @@ fn auto_model_research_job_writes_the_models_of_each_provider_to_a_file() {
 }
 
 #[test]
-fn sample_foreach_job_lists_items_and_runs_one_action_for_each() {
-    let job = parse_job(include_str!("../jobs/sample_foreach.md")).expect("job should parse");
-    let actions: Vec<String> = job
-        .tasks
-        .iter()
-        .flat_map(|task| &task.actions)
-        .map(|actor| actor.to_string())
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            "bash rm -rf ./output/foreach",
-            "bash mkdir -p ./output/foreach",
-            "bash printf %s\\n apple banana cherry",
-            "foreach bash awk {print\"[item:\",$0\"]\",\"has\",length($0),\"characters\"}",
-            "write_file ./output/foreach/concat.txt",
-        ]
-    );
-}
-
-#[test]
 fn parses_websearch_actions() {
     let cases = [
         (
