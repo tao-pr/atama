@@ -138,6 +138,9 @@ fn format_action(action: &Actor, color: bool) -> String {
     if let Actor::ForEach(inner) = action {
         return format!("foreach {}", format_action(inner, color));
     }
+    if let Actor::Looped { inner, block, .. } = action {
+        return format!("{} loop={}", format_action(inner, color), block.name);
+    }
     let statement = action.to_string();
     let name = match action {
         Actor::AgentTool { agent, .. } => format!("agent:{agent}"),

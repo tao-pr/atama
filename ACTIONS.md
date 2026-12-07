@@ -303,8 +303,9 @@ Over the limit, the agent does what `on_context_full=` says:
   summary costs tokens of the budget. After `max_compactions=` compactions
   (default 5), the next time over the limit fails the action.
 - `handoff` asks the model for a summary of the work, and ends the run.
-  The action fails, and its error has the summary. A later version of
-  Atama will start the next round of a long loop from it.
+  In a long loop (see [Long loops](#long-loops)), the next round starts
+  with a new context and the summary. Outside a loop, the action fails,
+  and its error has the summary.
 - `stop` fails the action at once, without a summary.
 
 If the first request, the task and the input alone, is over the limit of a
@@ -373,6 +374,116 @@ These rules stop the job before it starts:
 In the first action, each `bash` command asks you on the terminal before
 it runs. In the second action, a judge model decides each call, so the job
 can run alone.
+
+### Long loops
+
+`loop=<name>` runs an agent action again and again, in rounds, until the
+checks of a loop block pass. Each round starts with a new context. Its
+input is the input of the action and a handoff: a short text about the
+earlier rounds and their failed checks. So a loop can run for hours, and
+each round sees only the task, the handoff and the current files. It works
+for each agent type.
+
+A ```` ```loop:<name> ```` block before the `# <name>` heading holds the
+configuration of the loop:
+
+````markdown
+```loop:overnight
+max_rounds: 40
+max_time: 8h
+success_check: cargo test --quiet
+success:
+  - All tests pass.
+  - The README describes each new option.
+judge_model: local-judge
+total_token_budget: 5_000_000
+pause: 10s
+```
+
+# Fix the tests
+
+## Fix
+
+- actions:
+  - agent:coder
+    - model=local-qwen
+    - loop=overnight
+    - task=Make all tests pass.
+````
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `max_time` | none | The most time of the whole loop. A block must set it, so that no loop runs forever. |
+| `max_rounds` | 10 | The most rounds. |
+| `success_check` | none | A bash command. Exit status 0 ends the loop with success. |
+| `success` | none | Criteria for a judge model. A list of `- <item>` lines is also valid. |
+| `judge_model` | the profile of the action | The profile of the judge. An `agent:claude-agent` action needs it with `success:`. |
+| `max_stalls` | 3 | The most rounds in a row without progress. |
+| `on_stall` | `stop` | `stop` fails the loop at `max_stalls`. `continue` goes on. |
+| `total_token_budget` | none | The most tokens of all rounds together, judge and summary requests included. |
+| `max_cost_usd` | none | The most cost of all rounds of an `agent:claude-agent` action. |
+| `pause` | `0s` | The wait between two rounds, for example for a local server. |
+| `handoff` | `summary` | `summary` asks the model for a summary of a round that stops at a limit. `reply` uses the last reply or the error only. |
+
+A round runs these steps:
+
+1. The agent runs with the input and the handoff. The time, the tokens and
+   the cost that the loop has left limit the round.
+2. The checks of the block run: first `success_check`, then the judge of
+   `success`. The judge runs only on a round with a final reply.
+3. If the checks pass, the output of the round is the output of the
+   action. Else the loop adds the round to the handoff, and the next round
+   starts.
+
+If the block has no check, a round passes when the checks of the action
+pass, for example `success_check=` of an `autonomous` agent. A loop
+without a check in the block and in the action is an error.
+
+A round that fails, for example at its step limit, does not end the loop.
+Its error goes into the handoff. With `handoff: summary`, the model writes
+a summary of the work of the round first. These events end the loop:
+
+- The checks pass. The action succeeds.
+- The loop used `max_rounds`, `max_time`, `total_token_budget` or
+  `max_cost_usd`. The action fails, and its error has the last check
+  failure.
+- `max_stalls` rounds in a row made no progress, with `on_stall: stop`.
+- A signal, as `Ctrl-C`.
+- An error that a next round cannot fix, for example an invalid option or
+  a missing API key.
+
+In a loop, a full context ends the round with a handoff, unless the action
+sets `on_context_full=`. The last compaction of `max_compactions=` also
+ends the round with a handoff.
+
+A round has no progress if the failure of the checks is the same as in
+the round before, and the files did not change. Atama ignores numbers that
+look like durations or times of day in the failure, because they change in
+each test run. In a git repository, Atama compares `git status`, `git diff`
+and the untracked files. Else it compares the size and the time of change
+of the files, at most 10,000. It ignores `.git`, `.atama` and `target`.
+After a stall, the handoff tells the model to try a different approach.
+
+Only one long loop can run in a working directory at a time. The loop
+writes its process ID to `.atama/loop.lock`, and removes the file at its
+end. A lock of a process that does not exist goes away.
+
+Each handoff is in the run directory as `handoff-<task>-<action>-<round>.md`.
+`atama status --tree` shows the round, the stalls and the tokens of the
+loop.
+
+These errors stop the job before it starts:
+
+- `loop=` names an unknown block, or the block has no `max_time:`.
+- The block and the action have no check.
+- `loop=` is on the agent of a `foreach` action.
+- `max_cost_usd:` is on a block of an action other than `agent:claude-agent`.
+- `success:` is on a block of an `agent:claude-agent` action without
+  `judge_model:`.
+
+If a tool call can wait for an answer at the terminal, and the loop can
+run for more than one hour, Atama writes a warning. Set `on_ask=judge` or
+`on_ask=deny` for a loop that runs at night.
 
 ### `agent:coder`
 

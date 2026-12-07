@@ -66,6 +66,18 @@ impl Tool for Edit {
     }
 }
 
+/// Removes the run directory of a test. The writer thread of the run can
+/// still write the state for a moment, so a failed removal tries again.
+fn remove_dir(dir: &std::path::Path) {
+    for _ in 0..20 {
+        if fs::remove_dir_all(dir).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// A run directory for one test, with a job of one action that runs.
 fn running_action(name: &str) -> (PathBuf, Progress, ActionProgress) {
     let dir = std::env::temp_dir().join(format!(
@@ -153,7 +165,7 @@ fn an_autonomous_run_reports_steps_iterations_tools_and_checks() {
             .unwrap()
             .contains("3 tests failed")
     );
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -171,7 +183,7 @@ fn a_coder_run_reports_no_iterations() {
     assert_eq!(agent["iteration"], Value::Null);
     assert_eq!(agent["max_iterations"], Value::Null);
     assert_eq!(agent["tool_calls"], 0);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -195,7 +207,7 @@ fn a_compaction_is_an_event_with_the_new_context() {
         .collect();
     assert_eq!(compacted.len(), 1);
     assert!(compacted[0]["context_tokens"].as_u64().unwrap() > 0);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -225,6 +237,6 @@ fn a_context_stop_and_a_handoff_are_events_with_the_context() {
             .collect();
         assert_eq!(found.len(), 1, "{name}");
         assert_eq!(found[0]["limit"], 50);
-        fs::remove_dir_all(dir).unwrap();
+        remove_dir(&dir);
     }
 }

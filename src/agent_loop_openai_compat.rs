@@ -68,6 +68,8 @@ use checks::{CommandCheck, FinalLoopCheck, Rejection, SchemaCheck};
 use context::{ContextPolicy, Handoff, OnContextFull};
 use judge::{Judge, SuccessJudge};
 
+use crate::long_loop::{RoundLimits, RoundOutcome, RoundResult};
+
 /// One message of the conversation with the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -199,6 +201,23 @@ pub struct AgentToolLoop<'a> {
     profile: Option<String>,
     /// Gets the progress of the run, for `atama status`.
     progress: ActionProgress,
+    /// The limits of a long loop on the run (see
+    /// [`AgentToolLoop::round_limits`]).
+    limits: RoundLimits,
+    /// The tokens of the last run, summaries and judges included.
+    used_tokens: u64,
+    /// Whether the last run read its configuration. An error before it is
+    /// fatal for a long loop.
+    configured: bool,
+}
+
+/// The conversation and the budget of one run, for [`AgentToolLoop::run_with`]
+/// after the steps end.
+struct RunState {
+    messages: Vec<Message>,
+    budget: RunBudget,
+    /// The task and the input, the first user message.
+    prompt: String,
 }
 
 impl<'a> AgentToolLoop<'a> {
@@ -234,6 +253,47 @@ impl<'a> AgentToolLoop<'a> {
             debug: None,
             profile: None,
             progress: ActionProgress::disabled(),
+            limits: RoundLimits::default(),
+            used_tokens: 0,
+            configured: false,
+        }
+    }
+
+    /// Runs the loop as one round of a long loop with `limits` (see
+    /// [`crate::long_loop`]). The time and the tokens that the loop has left
+    /// limit the run. A full context ends the run with a handoff, unless
+    /// the action sets `on_context_full=`, and so does the last compaction
+    /// of `max_compactions=`. With `handoff: summary`, a run that stops at a
+    /// limit other than the time asks the model for a summary of its work.
+    pub fn round_limits(mut self, limits: RoundLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// The tokens of the last run, summary and judge requests included.
+    pub fn used_tokens(&self) -> u64 {
+        self.used_tokens
+    }
+
+    /// The end of the last run, from its `result`, for a long loop: a
+    /// handoff if the run has one, fatal if the run failed before it read
+    /// its configuration.
+    pub fn round_result(&self, result: Result<String, String>) -> RoundResult {
+        let outcome = match result {
+            Ok(output) => RoundOutcome::Done(output),
+            Err(error) if !self.configured => RoundOutcome::Fatal(error),
+            Err(error) => match &self.handoff {
+                Some(handoff) => RoundOutcome::Handoff {
+                    summary: handoff.summary.clone(),
+                    error,
+                },
+                None => RoundOutcome::Failed(error),
+            },
+        };
+        RoundResult {
+            outcome,
+            tokens: self.used_tokens,
+            cost_cents: None,
         }
     }
 
@@ -517,6 +577,7 @@ impl<'a> AgentToolLoop<'a> {
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<String, String> {
         self.started = Some((self.clock)());
+        self.configured = false;
         let params = match &self.budget_block {
             Some(block) => block.merge(params),
             None => params.to_vec(),
@@ -567,8 +628,13 @@ impl<'a> AgentToolLoop<'a> {
             self.guardrails = config.approval.guardrails.clone();
         }
         self.max_steps = config.max_steps;
-        self.token_budget = config.token_budget;
+        self.token_budget = RoundLimits::cap(config.token_budget, self.limits.token_budget);
+        self.max_time = RoundLimits::cap(self.max_time, self.limits.max_time);
         self.context = config.context;
+        // In a long loop, a full context starts a new round by default.
+        if self.limits.in_loop && !params.iter().any(|p| p.starts_with("on_context_full=")) {
+            self.context.on_full = OnContextFull::Handoff;
+        }
         self.reasoning_effort = openai::reasoning_effort(config.thinking);
         self.output_schema = config
             .output_schema
@@ -642,6 +708,66 @@ impl<'a> AgentToolLoop<'a> {
         task: &str,
         input: &str,
     ) -> Result<String, String> {
+        let mut budget = RunBudget::new(self.max_iterations, self.max_steps, self.token_budget)
+            .with_max_violations(self.max_violations);
+        if let Some(max) = self.max_time {
+            let start = self.started.unwrap_or_else(|| (self.clock)());
+            budget = budget.with_time_limit(start, max);
+        }
+        let mut state = RunState {
+            messages: Vec::new(),
+            budget,
+            prompt: String::new(),
+        };
+        self.handoff = None;
+        self.configured = true;
+        let result = self.run_steps(client, task, input, &mut state);
+        if result.is_err() && self.handoff.is_none() && self.limits.wants_summary() {
+            self.summarize_failed_run(client, &mut state);
+        }
+        self.used_tokens = state.budget.tokens();
+        result
+    }
+
+    /// After a run of a long loop failed without a handoff, asks the model
+    /// for a summary of the work, and keeps it as the handoff. It does not
+    /// ask if the run has no work after the task, or used its time or its
+    /// tokens. A failed request leaves no handoff.
+    fn summarize_failed_run(&mut self, client: &mut dyn ChatClient, state: &mut RunState) {
+        let used_tokens = state
+            .budget
+            .token_usage()
+            .is_some_and(|(used, limit)| used >= limit);
+        if state.messages.len() <= 2
+            || used_tokens
+            || state.budget.check_time((self.clock)()).is_err()
+        {
+            return;
+        }
+        let messages = state.messages.clone();
+        if let Ok(summary) = self.summarize(client, &state.prompt, &messages, &mut state.budget) {
+            self.write_debug(format!(
+                "=== {} summary for the next round ===\n{summary}",
+                self.label()
+            ));
+            let context_tokens = context::estimate_tokens(&messages);
+            self.handoff = Some(Handoff {
+                summary,
+                context_tokens,
+                limit: self.context.limit().unwrap_or(0),
+            });
+        }
+    }
+
+    /// The steps of [`AgentToolLoop::run_with`]. The conversation and the
+    /// budget are in `state`, so that they stay after an error.
+    fn run_steps(
+        &mut self,
+        client: &mut dyn ChatClient,
+        task: &str,
+        input: &str,
+        state: &mut RunState,
+    ) -> Result<String, String> {
         let prompt = user_prompt(task, input)
             .ok_or_else(|| format!("`{}` needs `task=` or an input", self.label()))?;
         let mut system = system_prompt(self.agent).to_string();
@@ -671,13 +797,11 @@ impl<'a> AgentToolLoop<'a> {
         if let Some(schema) = &self.output_schema {
             system = format!("{system}\n\n{}", schema.instruction());
         }
-        let mut messages = vec![Message::System(system), Message::User(prompt.clone())];
-        let mut budget = RunBudget::new(self.max_iterations, self.max_steps, self.token_budget)
-            .with_max_violations(self.max_violations);
-        if let Some(max) = self.max_time {
-            let start = self.started.unwrap_or_else(|| (self.clock)());
-            budget = budget.with_time_limit(start, max);
-        }
+        state.prompt = prompt.clone();
+        state.messages = vec![Message::System(system), Message::User(prompt.clone())];
+        let RunState {
+            messages, budget, ..
+        } = state;
         let deadline_time = budget.deadline_time();
         self.progress.agent(|agent| {
             agent.agent = self.agent.to_string();
@@ -723,18 +847,28 @@ impl<'a> AgentToolLoop<'a> {
         // if the server sent them (see `context::estimate_next`).
         let mut last_prompt: Option<(u64, usize)> = None;
         let mut compactions = 0;
-        self.handoff = None;
         loop {
             let now = (self.clock)();
             let step = match budget.check_time(now).and_then(|()| budget.start_step()) {
                 Ok(step) => step,
                 Err(reason) => return Err(self.stop_error(&reason, &checks, last_failure)),
             };
-            let at = self.position(&budget, step);
+            let at = self.position(budget, step);
             if let Some(limit) = self.context.limit() {
-                let used = context::estimate_next(&messages, last_prompt);
+                let used = context::estimate_next(messages, last_prompt);
                 if used > limit {
                     let stop = |why| StopReason::Context { used, limit, why };
+                    // In a long loop, the end of the compactions starts a new
+                    // round.
+                    let on_full = match self.context.on_full {
+                        OnContextFull::Compact
+                            if self.limits.in_loop
+                                && compactions >= self.context.max_compactions =>
+                        {
+                            OnContextFull::Handoff
+                        }
+                        on_full => on_full,
+                    };
                     if messages.len() <= 2 {
                         // No summary makes the task and the input shorter.
                         // Only a real window stops the run, because the
@@ -744,17 +878,16 @@ impl<'a> AgentToolLoop<'a> {
                             return Err(self.stop_error(&reason, &checks, last_failure));
                         }
                     } else {
-                        match self.context.on_full {
+                        match on_full {
                             OnContextFull::Compact
                                 if compactions < self.context.max_compactions =>
                             {
-                                messages =
-                                    self.compact(client, &prompt, &messages, &mut budget, &at)?;
+                                *messages = self.compact(client, &prompt, messages, budget, &at)?;
                                 // The summary is the only new message of the request.
                                 sent = 2;
                                 last_prompt = None;
                                 compactions += 1;
-                                let tokens = context::estimate_tokens(&messages);
+                                let tokens = context::estimate_tokens(messages);
                                 self.progress.agent_event(
                                     "compacted",
                                     serde_json::json!({"context_tokens": tokens}),
@@ -765,7 +898,7 @@ impl<'a> AgentToolLoop<'a> {
                                 );
                             }
                             OnContextFull::Compact | OnContextFull::Stop => {
-                                let reason = stop(match self.context.on_full {
+                                let reason = stop(match on_full {
                                     OnContextFull::Stop => ContextStop::Full,
                                     _ => ContextStop::Compactions {
                                         max: self.context.max_compactions,
@@ -779,8 +912,7 @@ impl<'a> AgentToolLoop<'a> {
                                 return Err(self.stop_error(&reason, &checks, last_failure));
                             }
                             OnContextFull::Handoff => {
-                                let summary =
-                                    self.summarize(client, &prompt, &messages, &mut budget)?;
+                                let summary = self.summarize(client, &prompt, messages, budget)?;
                                 self.progress.agent_event(
                                     "handoff",
                                     serde_json::json!({"context_tokens": used, "limit": limit}),
@@ -810,7 +942,7 @@ impl<'a> AgentToolLoop<'a> {
                 }
             }
             if self.progress.is_enabled() {
-                let context_tokens = context::estimate_next(&messages, last_prompt);
+                let context_tokens = context::estimate_next(messages, last_prompt);
                 let tokens = budget.tokens();
                 self.progress.agent(|agent| {
                     agent.step = Some(step);
@@ -838,7 +970,7 @@ impl<'a> AgentToolLoop<'a> {
                 ));
             }
             sent = messages.len();
-            let mut reply = client.chat(&messages, &self.tools)?;
+            let mut reply = client.chat(messages, &self.tools)?;
             last_prompt = reply.prompt_tokens.map(|tokens| (tokens, messages.len()));
             if reply.tool_calls.is_empty()
                 && !self.tool_names().is_empty()
@@ -882,7 +1014,7 @@ impl<'a> AgentToolLoop<'a> {
                     Some(judge_client) => judge_client,
                     None => &mut *client,
                 });
-                let result = checks::run_checks(&mut checks, &text, &mut judge, &messages);
+                let result = checks::run_checks(&mut checks, &text, &mut judge, messages);
                 for tokens in judge.tokens {
                     budget
                         .add_tokens(tokens)

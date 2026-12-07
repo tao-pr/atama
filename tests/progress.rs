@@ -25,6 +25,18 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Removes the directory of a test. The writer thread of a run can still
+/// write the state for a moment, so a failed removal tries again.
+fn remove_dir(dir: &std::path::Path) {
+    for _ in 0..20 {
+        if fs::remove_dir_all(dir).is_ok() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn time(text: &str) -> DateTime<FixedOffset> {
     DateTime::parse_from_rfc3339(text).unwrap()
 }
@@ -144,7 +156,7 @@ fn a_run_gets_an_id_from_its_start_time_and_its_process() {
     );
     assert!(Progress::disabled().run_id().is_none());
     assert!(Progress::disabled().dir().is_none());
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -169,7 +181,7 @@ fn a_new_run_is_running_and_each_task_is_pending() {
     );
     assert_eq!(state["tasks"][0]["actions"][0]["action"], "bash a");
     assert_eq!(state["tasks"][0]["elapsed_s"], Value::Null);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -195,7 +207,7 @@ fn a_finished_job_has_the_result_of_each_task_and_action() {
     assert!(state["tasks"][0]["elapsed_s"].as_i64().unwrap() > 0);
     assert!(state["ended_at"].is_string());
     assert_eq!(state["next"], serde_json::json!([]));
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -218,7 +230,7 @@ fn a_failed_action_has_its_error_and_the_next_actions_do_not_run() {
     assert_eq!(task["actions"][0]["status"], "failed");
     assert_eq!(task["actions"][0]["error"], "it failed");
     assert_eq!(task["actions"][1]["status"], "not_run");
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -235,7 +247,7 @@ fn a_die_hook_ends_the_job_as_died() {
         statuses(&state),
         pairs(&[("A", "failed"), ("B", "not_run")])
     );
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -258,7 +270,7 @@ fn a_restart_counts_and_starts_the_tasks_again() {
     assert_eq!(state["status"], "failed");
     let events = fs::read_to_string(run_dir.join(EVENTS_FILE)).unwrap();
     assert_eq!(events.matches("\"pass_started\"").count(), 3);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -274,7 +286,7 @@ fn parallel_actions_each_get_their_result() {
     assert_eq!(actions[1]["status"], "failed");
     assert_eq!(actions[1]["error"], "it failed");
     assert_eq!(actions[2]["status"], "succeeded");
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -299,7 +311,7 @@ fn skip_if_reports_the_task_as_succeeded_or_failed() {
         pairs(&[("A", "succeeded"), ("B", "failed")])
     );
     assert_eq!(state["tasks"][0]["actions"][0]["status"], "not_run");
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -339,7 +351,7 @@ fn the_events_file_has_one_line_for_each_change() {
     assert_eq!(events[0]["time"], "2026-11-30T09:15:04+01:00");
     assert_eq!(events[4]["error"], "it failed");
     assert_eq!(events[5]["status"], "failed");
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -368,7 +380,7 @@ fn a_signal_fails_the_running_items_and_ends_the_job_as_stopped() {
         state["tasks"][0]["actions"][0]["error"],
         "stopped by signal 15"
     );
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -389,7 +401,7 @@ fn a_run_goes_on_if_its_directory_is_gone() {
     let dir = temp_dir("gone");
     let job = parse_job("# Job\n## A\n- actions:\n  - bash a\n").unwrap();
     let progress = Progress::start_with(&dir, &job, "job.md", 20, 7, ticking_clock()).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
+    remove_dir(&dir);
     let mut out = Vec::new();
     let report = Executor::new(&job, Runner, &mut out)
         .progress(progress)
@@ -405,7 +417,7 @@ fn start_fails_if_the_state_directory_cannot_be_made() {
     fs::write(&file, "").unwrap();
     let job = parse_job("# Job\n## A\n- actions:\n  - bash a\n").unwrap();
     assert!(Progress::start_with(&file, &job, "job.md", 20, 7, ticking_clock()).is_err());
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 fn report(id: &str, status: TaskStatus) -> TaskReport {
@@ -476,7 +488,7 @@ fn read_state_marks_a_run_of_a_dead_process_as_stale() {
             .unwrap_err()
             .contains("cannot parse")
     );
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -531,7 +543,7 @@ fn prune_keeps_the_newest_runs_and_the_running_ones() {
     assert_eq!(progress::list_runs(&dir), [ids[3].as_str()]);
 
     assert!(progress::list_runs(&dir.join("missing")).is_empty());
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -581,7 +593,7 @@ fn the_writer_thread_writes_an_agent_update() {
     assert_eq!(agent["step"], 3);
     assert_eq!(agent["max_steps"], Value::Null);
     assert_eq!(agent["tokens"], 0);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -608,7 +620,7 @@ fn flush_and_agent_events_write_at_once() {
     assert_eq!(last["task"], "A");
     assert_eq!(last["action"], 0);
     assert_eq!(last["error"], "exit 1");
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -637,7 +649,7 @@ fn a_new_attempt_clears_the_agent_and_a_late_end_changes_nothing() {
             .get("agent")
             .is_none()
     );
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -698,7 +710,7 @@ fn the_executor_gives_each_action_its_progress() {
     let action = &read(&progress)["tasks"][0]["actions"][0];
     assert_eq!(action["status"], "succeeded");
     assert_eq!(action["agent"]["step"], 4);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]
@@ -723,7 +735,7 @@ fn actor_runner_reports_each_parallel_action() {
     // One start and one end for each action, from the thread of the runner.
     assert_eq!(events.matches("\"action_started\"").count(), 3);
     assert_eq!(events.matches("\"action_ended\"").count(), 3);
-    fs::remove_dir_all(dir).unwrap();
+    remove_dir(&dir);
 }
 
 #[test]

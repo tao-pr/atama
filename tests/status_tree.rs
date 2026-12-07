@@ -248,3 +248,26 @@ fn the_context_shows_the_window_and_turns_yellow_at_the_limit() {
     let tree = render(&state, false, true);
     assert!(tree.contains("  context 27k  compactions 1"), "{tree}");
 }
+
+#[test]
+fn a_long_loop_shows_its_round_stalls_time_and_tokens() {
+    let mut state = state();
+    state["tasks"][1]["actions"][1]["agent"] = json!({
+        "agent": "coder", "profile": "local-qwen",
+        "round": 7, "max_rounds": 40, "stalls": 2,
+        "step": 3, "max_steps": 30,
+        "tokens": 900, "token_budget": null,
+        "compactions": 0, "tool_calls": 0,
+        "time_limit_s": 600, "loop_time_limit_s": 28800,
+        "loop_tokens": 812345
+    });
+    let tree = render(&state, false, true);
+    assert!(
+        tree.contains("      round 7/40  step 3/30  stalls 2  time 2m05s/8h00m\n"),
+        "{tree}"
+    );
+    assert!(
+        tree.contains("      tokens 900  loop tokens 812k\n"),
+        "{tree}"
+    );
+}

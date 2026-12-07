@@ -154,6 +154,7 @@ its own output. The main actor types are:
 - `ReadFile` (`read_file [path]`) reads a text file. Without a path, the input, trimmed, is the path. It fails on an input with more than one line. The output is the content of the file, unchanged. `read_file` in `src/actor.rs` runs it.
 - `ListFiles` (`list_files [dir=<path>] [pattern=<glob>]`) lists the files of one directory whose names match a glob. The default pattern is `*`. Without `dir=`, the input, trimmed, is the directory. It does not go into subdirectories. The output is one path per line, sorted. `src/actor/list_files.rs` runs it and has the glob matcher.
 - `WriteFile` (`write_file <path>`) writes its input to a file, and makes the missing parent directories. The output is the input, unchanged, as with `tee`. `write_file` in `src/actor.rs` runs it.
+- `Looped` (an agent action with `loop=<name>`) runs the agent action in rounds until the checks of its loop block pass. See "Long loops" below.
 - `MockPlaceholder` (`mock`) passes its input on unchanged. `MockFail` (`mock fail`) always fails.
 
 `ApiCall` and `DownloadFromUrl` can take an `Auth`. A `Passer` (`src/passer.rs`)
@@ -549,8 +550,8 @@ with `context::estimate_next`. If the last reply had `usage.prompt_tokens`
   over the limit fails with `StopReason::Context` and
   `ContextStop::Compactions`.
 - `handoff`: `summarize` makes the summary, and the run fails with it. The
-  loop keeps it as a `context::Handoff` (`AgentToolLoop::handoff`), for the
-  long loop of `PLAN-long-loop.md`.
+  loop keeps it as a `context::Handoff` (`AgentToolLoop::handoff`). In a
+  long loop, the next round starts from it (see "Long loops" below).
 - `stop`: the run fails with `ContextStop::Full`.
 
 If the first request (two messages) is over the limit of a window, the run
@@ -593,6 +594,87 @@ tools. Tests are in `tests/budget_block.rs`.
 the options of its budget block. It reads the options as
 `AgentConfig::from_params` does, but it does not read the API key. So an
 invalid option stops the job before it starts.
+
+## Long loops
+
+An agent action with `loop=<name>` runs in rounds until the checks of the
+```` ```loop:<name> ```` block pass. `ACTIONS.md` describes the keys for the
+users of Atama. The code is in two files:
+
+- `src/loop_block.rs` has `LoopBlock`, `OnStall`, `HandoffMode` and
+  `parse_block`. `take` removes `loop=` from the options of an action and
+  returns the block.
+- `src/long_loop.rs` has `LongLoop`, `RoundOutcome`, `RoundResult`,
+  `RoundLimits`, `LoopLock`, `fingerprint` and `check_hash`.
+
+`parse_job` reads each block with `loop_block::parse_block`. `parse_action`
+takes `loop=` before it reads the options of the agent, and `wrap_loop`
+makes an `Actor::Looped` with the agent action, the block and the profile
+of the judge. The judge profile is the profile of `judge_model:`, else the
+profile of an `agent:<type>` action. `wrap_loop` also applies the rules
+that stop a job: a loop without a check in the block or in the action,
+`max_cost_usd:` on an action that is not `agent:claude-agent`, `success:`
+on an `agent:claude-agent` action without `judge_model:`, and `loop=` in a
+`foreach`. It warns about a tool call that waits at the terminal in a loop
+of more than one hour.
+
+`Actor::act_round` runs one round of an agent action with `RoundLimits`,
+and returns a `RoundResult`: a `RoundOutcome`, the tokens and the cost of
+the round. `Actor::act_reported` calls it with the default limits for an
+action without a loop, and `RoundResult::into_result` makes the result
+that existed before. The outcomes are:
+
+- `Done`: the final reply, after the checks of the action.
+- `Handoff`: the round ended without a final reply, but with a summary.
+- `Failed`: the round ended without a final reply and without a summary.
+- `Fatal`: the round failed before it read its configuration, so a next
+  round fails the same way. It ends the loop.
+
+`AgentToolLoop::round_limits` and `ClaudeAgentRun::round_limits` take the
+limits. The run uses the lower of its own `max_time=`, `token_budget=` and
+`max_cost_usd=` and the limits of the loop. In a loop, a full context ends
+the round with a handoff, unless the options set `on_context_full=`, and
+so does the compaction after `max_compactions=`. With `handoff: summary`,
+`AgentToolLoop::run_with` asks the model for a summary of a run that
+stopped at a limit (`summarize_failed_run`), but not after the time or the
+token budget is used. `run_steps` keeps the conversation and the budget in
+a `RunState`, so that they stay after an error. A `claude-agent` round
+uses its last `agent.message` as the summary, and gets no extra request.
+`AgentToolLoop::round_result` and `ClaudeAgentRun::run_round` make the
+`RoundResult`.
+
+`actor::run_looped` makes a `LongLoop` with the judge client, and calls
+`LongLoop::run` with a closure that runs `Actor::act_round`. `LongLoop::run`
+takes the lock `.atama/loop.lock` (`LOCK_PATH`), and then runs each round:
+
+1. It stops at a signal, at `max_time`, at `total_token_budget` or at
+   `max_cost_usd`.
+2. It reports `round_started` and runs the round with `round_input`: the
+   input of the action and the handoff under `HANDOFF_HEADER`.
+3. `LongLoop::check` runs `success_check` with a `CommandCheck` and the
+   deadline of the loop, then `success` with a `SuccessJudge`. The judge
+   runs only on a `Done` round. Without a check in the block, a `Done`
+   round passes. A `Fatal` round ends the loop.
+4. If the checks failed, it compares `check_hash` of the failure and the
+   `fingerprint` of the working directory with the round before, counts
+   the stalls, adds the round to the handoff, writes the handoff file
+   (`ActionProgress::write_handoff`), reports `round_ended`, and waits
+   `pause`.
+
+`handoff_text` keeps the handoff under `MAX_HANDOFF_CHARS`: the oldest
+rounds get one line each, and then go away. The builder methods of
+`LongLoop` (`judge_client`, `clock`, `sleep`, `lock_path`, `fingerprint`,
+`progress`) replace its parts in tests. The agent state has `round`,
+`max_rounds`, `stalls`, `loop_tokens` and `loop_time_limit_s`, and the tree
+shows them.
+
+Tests of the blocks are in `tests/loop_block.rs`, of the parser in
+`tests/loop_parser.rs`, and of the loop in `tests/long_loop.rs`, with
+closures as rounds. Tests of the rounds of the agents are in
+`tests/agent_round.rs` and `tests/claude_agent.rs`. A test that takes the
+lock file of the working directory must run alone in its test binary, so
+`tests/agent_round.rs` runs them in one test. `tests/cli.rs` runs a whole
+loop with a mock server.
 
 ## Claude agent
 
@@ -655,8 +737,9 @@ mock server, as `tests/claude_api.rs` does, or a mock `AgentsApi`.
 ## Progress
 
 `src/progress.rs` records the progress of each job run, for the
-`atama status` command. `PLAN-long-loop.md` has the plan. Phases 1 and 2
-are done: tasks, actions, the progress of agents, and the tree view.
+`atama status` command. `PLAN-long-loop.md` has the plan. Phases 1 to 4
+are done: tasks, actions, the progress of agents, the tree view, the
+context policy and the long loop.
 
 The CLI in `src/main.rs` has two subcommands. `atama run <file>` runs a
 job, and `atama <file>` does the same (`args_conflicts_with_subcommands`

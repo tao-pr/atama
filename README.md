@@ -236,6 +236,16 @@ compacts its conversation into a summary, by default.
 local model, because Ollama cuts a prompt that is too long without an
 error.
 
+### Long loops (optional)
+
+`loop=<name>` runs an agent action again and again, in rounds, until the
+checks of a ```` ```loop:<name> ```` block pass. Each round starts with a
+new context and a short handoff from the earlier rounds, so a loop can run
+for hours. The block must set `max_time:`, and it can set `max_rounds:`,
+`success_check:`, `success:` for a judge, and a token budget for all
+rounds. A loop also stops after rounds in a row without progress. See
+[Long loops](ACTIONS.md#long-loops).
+
 ### Output schemas (optional)
 
 `output_schema=` makes the output of an agent JSON that matches a JSON

@@ -7,6 +7,8 @@ pub mod budget_block;
 pub mod executor;
 mod http;
 pub mod job;
+pub mod long_loop;
+pub mod loop_block;
 pub mod parser;
 pub mod passer;
 pub mod printer;

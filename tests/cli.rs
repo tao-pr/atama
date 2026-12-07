@@ -1008,3 +1008,58 @@ fn sample_long_running_job_retries_the_flaky_task_and_skips_the_cleanup() {
     assert_eq!(state["tasks"][5]["status"], "skipped");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_long_loop_runs_rounds_and_reports_them() {
+    let completion = |message: &str| {
+        format!(r#"{{"choices":[{{"message":{message}}}],"usage":{{"total_tokens":10}}}}"#)
+    };
+    let replies: Vec<&'static str> = vec![
+        completion(r#"{"role":"assistant","content":"I looked at it."}"#).leak(),
+        completion(
+            r#"{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch done.txt\"}"}}]}"#,
+        )
+        .leak(),
+        completion(r#"{"role":"assistant","content":"Done."}"#).leak(),
+    ];
+    let (url, server) = serve(replies);
+    let (dir, job) = job_in_temp_dir(
+        "long-loop",
+        &format!(
+            "```config\nlocal: model=qwen, base_url={url}\n```\n\
+             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\n```\n\
+             # Loop job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
+             - loop=night\n    - task=Make done.txt.\n"
+        ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["run", &job])
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run atama binary");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("loop=night"), "stdout was: {stdout}");
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].contains("Progress of the earlier rounds:"),
+        "{}",
+        requests[1]
+    );
+    // The loop released its lock.
+    assert!(!dir.join(".atama/loop.lock").exists());
+
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 0);
+    let agent = &state["tasks"][0]["actions"][0]["agent"];
+    assert_eq!(agent["round"], 2, "state was: {state}");
+    assert_eq!(agent["max_rounds"], 10);
+    let run_dir = dir.join("runs").join(state["run_id"].as_str().unwrap());
+    let handoff = fs::read_to_string(run_dir.join("handoff-1-1-1.md")).unwrap();
+    assert!(
+        handoff.contains("The final reply of the round:\nI looked at it."),
+        "{handoff}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

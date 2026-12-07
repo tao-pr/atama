@@ -90,6 +90,7 @@ impl fmt::Display for Actor {
                 Ok(())
             }
             Actor::ForEach(action) => write!(f, "foreach {action}"),
+            Actor::Looped { inner, block, .. } => write!(f, "{inner} loop={}", block.name),
             Actor::ReadFile { path } => {
                 write!(f, "read_file")?;
                 match path {

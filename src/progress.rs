@@ -184,6 +184,16 @@ pub struct AgentState {
     pub time_limit_s: Option<u64>,
     /// The ID of the session of a `claude-agent` action.
     pub session: Option<String>,
+    /// The number of the current round, from 1, and the most rounds, of an
+    /// action with a long loop.
+    pub round: Option<u32>,
+    pub max_rounds: Option<u32>,
+    /// The rounds in a row without progress.
+    pub stalls: u32,
+    /// The tokens of all rounds of the loop together.
+    pub loop_tokens: Option<u64>,
+    /// The time limit of the whole loop, in seconds.
+    pub loop_time_limit_s: Option<u64>,
 }
 
 impl AgentState {
@@ -225,6 +235,11 @@ impl AgentState {
             "last_check": self.last_check,
             "time_limit_s": self.time_limit_s,
             "session": self.session,
+            "round": self.round,
+            "max_rounds": self.max_rounds,
+            "stalls": self.stalls,
+            "loop_tokens": self.loop_tokens,
+            "loop_time_limit_s": self.loop_time_limit_s,
         })
     }
 }
@@ -656,6 +671,17 @@ impl ActionProgress {
     /// thread writes it within [`WRITE_INTERVAL`].
     pub fn agent(&self, change: impl FnOnce(&mut AgentState)) {
         self.progress.agent_update(self.task, self.action, change);
+    }
+
+    /// Writes `text`, the handoff of round `round` of a long loop, to
+    /// `handoff-<task>-<action>-<round>.md` in the run directory. The task
+    /// and the action are numbers from 1. A failed write prints one warning.
+    pub fn write_handoff(&self, round: u32, text: &str) {
+        let Some(inner) = &self.progress.inner else {
+            return;
+        };
+        let name = format!("handoff-{}-{}-{round}.md", self.task + 1, self.action + 1);
+        inner.warn_on(fs::write(inner.dir.join(name), format!("{text}\n")));
     }
 
     /// Applies `change` to the agent state of the action, and writes the

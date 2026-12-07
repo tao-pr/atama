@@ -264,6 +264,7 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
     let plain = |n: u64| n.to_string();
     let mut first = Vec::new();
     for (name, used, limit) in [
+        ("round", "round", "max_rounds"),
         ("step", "step", "max_steps"),
         ("iteration", "iteration", "max_iterations"),
         ("turn", "turn", "max_turns"),
@@ -272,7 +273,11 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
             first.push(format!("{name} {text}"));
         }
     }
-    if let Some(limit) = number("time_limit_s") {
+    if let Some(stalls) = number("stalls").filter(|n| *n > 0) {
+        first.push(format!("stalls {stalls}"));
+    }
+    // In a long loop, the time of the action is the time of the loop.
+    if let Some(limit) = number("loop_time_limit_s").or_else(|| number("time_limit_s")) {
         let used = elapsed.map_or_else(|| "-".to_string(), format_seconds);
         first.push(format!("time {used}/{}", format_seconds(limit as i64)));
     }
@@ -292,6 +297,9 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
     }
     if let Some(compactions) = number("compactions").filter(|n| *n > 0) {
         second.push(format!("compactions {compactions}"));
+    }
+    if let Some(tokens) = number("loop_tokens").filter(|n| *n > 0) {
+        second.push(format!("loop tokens {}", format_count(tokens)));
     }
 
     let mut lines: Vec<String> = [first, second]
