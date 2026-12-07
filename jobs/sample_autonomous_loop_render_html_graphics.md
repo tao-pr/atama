@@ -1,5 +1,5 @@
 ```config
-mini-inkling: model=inkling-2-mini:26b-a5b, base_url=http://mini2026.local:11434/v1, api_key=KUTI_API_KEY, token_budget=60000
+mini-inkling: model=inkling-2-mini:26b-a5b, base_url=http://mini2026.local:11434/v1, api_key=KUTI_API_KEY, token_budget=150_000
 ```
 
 ```loop:until-done
@@ -52,7 +52,7 @@ block:
   a limit.
 
 Each round also has the limits of the action: `max_iterations=2`,
-`max_time=15m` and the 60,000 tokens of the profile. The action sets
+`max_time=15m` and the 150,000 tokens of the profile. The action sets
 `max_context=12000`, so a round that fills its context ends with a
 handoff, and the next round starts fresh.
 
