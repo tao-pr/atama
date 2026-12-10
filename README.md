@@ -80,18 +80,24 @@ cloud: model=gpt-5, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KEY
     - max_time=2h
 ````
 
-## Advanced Example Markdown Jobs
+## Sample jobs
 
-Following is more advanced agent workflows.
+The `jobs/` directory has these sample jobs. The first samples need no
+model. The last samples use more agent features. Each file explains its
+tasks and its prerequisites at the top.
 
-- [**jobs/auto_model_research.md**](jobs/auto_model_research.md): research how frontier models and
-  small GGUF models for Ollama handle tool calls, structured output and text analysis. Runs on a
-  CPU machine. Needs Ollama with `local-spark2`, `OPENAI_API_KEY`, `TAVILY_API_KEY` and `jq`.
-- [**jobs/sample_autonomous_loop_render_html_graphics.md**](jobs/sample_autonomous_loop_render_html_graphics.md): gives the same coding task to a normal loop,
-  the 3 iterations of one `autonomous` run, and to a long loop with `loop=`, which runs rounds
-  until a checker passes. The task is one self-contained HTML file with rotating 3D axes and
-  random spheres. Then it prints the score of each file and their diff. Needs macOS, Ollama on
-  `mini2026.local` with `inkling-2-mini:26b-a5b`, `KUTI_API_KEY` and `python3`.
+| Sample | Tasks | Agent types and features | Needs |
+| --- | --- | --- | --- |
+| [sample_long_running.md](jobs/sample_long_running.md) | Slow steps, one after the other → `foreach` over 4 items → 3 checks in parallel → a flaky upload → a cleanup only on failure → a report | <ul><li>No agent</li><li>`atama status --tree --watch`</li><li>`foreach`</li><li>`actions-parallel:max=2`</li><li>`retry=`</li><li>`begin_if: task(X) fail` / `succeed`</li></ul> | Nothing |
+| [sample_api_calls.md](jobs/sample_api_calls.md) | GET items → PUT them back with a token → download a file → list the output → alert or record an error on failure | <ul><li>No agent</li><li>`api_call`</li><li>`auth=bearer:`</li><li>`download`</li><li>`mock`</li><li>`mock fail`</li><li>`write_file`</li><li>failure branches of `begin_if`</li></ul> | A mock server on `localhost:8080` |
+| [sample_agents.md](jobs/sample_agents.md) | Search the web → keep the results → split them into files → summarize each result → save and print the summary | <ul><li>Agents: `summarizer`</li><li>`config` profiles</li><li>`websearch` with `fetch_content=`</li><li>`foreach agent:`</li><li>`expertise=`</li><li>`max_output=40%`</li><li>`read_file`</li></ul> | Ollama, `TAVILY_API_KEY`, `jq` |
+| [sample_agent_with_structured_output.md](jobs/sample_agent_with_structured_output.md) | 5 cities → one search query each → search → shorten the results → read the temperatures as JSON → one file per city | <ul><li>Agents: `summarizer`</li><li>A `json:` schema block</li><li>`output_schema=`</li><li>`foreach tavily_search`</li><li>`thinking=false`</li></ul> | Ollama, `TAVILY_API_KEY`, `jq` |
+| [sample_coder.md](jobs/sample_coder.md) | Read a coding task → two models write a program → run both programs → explain each program | <ul><li>Agents: `coder`, `summarizer`</li><li>`actions-parallel`</li><li>`token_budget=` on a profile and on an action</li><li>`bash-sandbox`</li><li>`begin_if: task(X) succeed`</li></ul> | Ollama, `python3`, macOS |
+| [sample_approval.md](jobs/sample_approval.md) | Search the web → an agent trims the JSON → a Claude agent adds a takeaway to each result | <ul><li>Agents: `coder`, `claude-agent`</li><li>`autonomy=ask_if_risky`</li><li>`on_ask=prompt` (you approve each change on the terminal)</li><li>`local_tools=`</li><li>`success_check=`</li></ul> | `CLAUDE_API_KEY`, `TAVILY_API_KEY`, a terminal |
+| [sample_claude_agent.md](jobs/sample_claude_agent.md) | Search football results → a Claude agent writes the matches as JSON → a second Claude agent writes the form of each winner | <ul><li>Agents: `claude-agent`</li><li>`effort=`</li><li>`claude-env:` block</li><li>`environment=`</li><li>`name=`</li><li>`system=`</li><li>`output_schema=`</li><li>`protect=`</li><li>`max_turns=`</li><li>`on_ask=deny`</li><li>`local_tools=`</li></ul> | `CLAUDE_API_KEY`, `TAVILY_API_KEY` |
+| [sample_autonomous.md](jobs/sample_autonomous.md) | Search for an end-of-life API → an agent writes a checker → an agent downloads the data and writes a report until the checker passes | <ul><li>Agents: `coder`, `autonomous`</li><li>A `budget:` block</li><li>`success_check=`</li><li>`protect=`</li><li>`guardrails=`</li></ul> | macOS, `python3`, `CLAUDE_API_KEY`, `TAVILY_API_KEY` |
+| [sample_autonomous_loop_render_html_graphics.md](jobs/sample_autonomous_loop_render_html_graphics.md) | One task, an HTML page with rotating 3D spheres → a normal loop of 3 iterations → a long loop of rounds → compare the scores and the diff | <ul><li>Agents: `autonomous`</li><li>A `loop:` block</li><li>`loop=`</li><li>`handoff: summary`</li><li>stall counting</li><li>`max_context=`</li><li>`token_budget=` on a profile</li><li>`protect=`</li></ul> | macOS, Ollama with `inkling-2-mini:26b-a5b`, `KUTI_API_KEY`, `python3` |
+| [auto_model_research.md](jobs/auto_model_research.md) | 9 model providers → search queries → search → models of each provider → GGUF builds of each model → a Markdown list | <ul><li>Agents: `summarizer`, `autonomous`</li><li>`skip_if: exist()` / `exists-nonempty()` for reruns</li><li>`list_files`</li><li>`foreach read_file`</li><li>`output_schema=`</li><li>a local and a cloud model</li></ul> | Ollama, `OPENAI_API_KEY`, `TAVILY_API_KEY`, `jq` |
 
 ## Actions
 
