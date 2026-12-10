@@ -274,3 +274,47 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     let task = |actor: &Actor| actor.task().replace("normal_", "").replace("long_", "");
     assert_eq!(task(&job.tasks[1].actions[1]), task(inner));
 }
+
+#[test]
+fn the_judge_sample_has_a_writer_and_a_larger_judge() {
+    let (job, warnings) =
+        parse_job_with_warnings(include_str!("../jobs/sample_judge_loop.md")).expect("job should parse");
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
+    assert_eq!(names, ["Prepare", "Write the guide"]);
+
+    let actions = &job.tasks[1].actions;
+    let Actor::ReadFile { path } = &actions[0] else {
+        panic!("not read_file: {:?}", actions[0]);
+    };
+    assert_eq!(path.as_deref(), Some("./jobs/tasks/git_undo_notes.md"));
+
+    let Actor::Looped {
+        inner,
+        block,
+        judge_profile,
+    } = &actions[1]
+    else {
+        panic!("not a loop: {:?}", actions[1]);
+    };
+    assert_eq!(block.name, "editor");
+    assert_eq!(block.max_rounds, 4);
+    assert_eq!(block.max_time, Duration::from_secs(600));
+    assert_eq!(block.total_token_budget, Some(150_000));
+    assert_eq!(block.success_check, None);
+    let criteria = block.success.as_deref().expect("the block has criteria");
+    assert_eq!(criteria.lines().count(), 5, "{criteria}");
+    assert!(criteria.contains("git revert"), "{criteria}");
+
+    // The judge is a different, larger model than the writer.
+    let judge = judge_profile.as_deref().expect("the loop has a judge");
+    assert_eq!(judge.model, "gpt-6.2-sol");
+    let Actor::AgentTool { profile, params, .. } = inner.as_ref() else {
+        panic!("not an agent: {inner:?}");
+    };
+    assert_eq!(profile.as_ref().expect("a profile").model, "claude-haiku-5-5");
+    assert!(params.contains(&"max_output=250 words".to_string()), "{params:?}");
+    assert!(!params.iter().any(|p| p.starts_with("loop=")), "{params:?}");
+
+    assert!(matches!(actions[2], Actor::WriteFile { .. }));
+}
