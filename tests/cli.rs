@@ -12,13 +12,22 @@ use chrono::NaiveDateTime;
 
 /// Runs the `atama` binary with the given arguments and returns its output.
 /// It removes `TAVILY_API_KEY`, so that no test can use the real Tavily API
-/// key of the shell that runs the tests.
+/// key of the shell that runs the tests. The runs go to a state directory
+/// in the temporary directory, not to `.atama/runs` of the project.
 fn run_atama(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_atama"))
         .args(args)
         .env_remove("TAVILY_API_KEY")
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .output()
         .expect("failed to run atama binary")
+}
+
+/// The state directory of the tests that do not read the state. It is in
+/// the temporary directory, so that no test writes to `.atama/runs` of the
+/// project.
+fn shared_state_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("atama-cli-state-{}", std::process::id()))
 }
 
 /// The line without its leading `YYYY-MM-DD HH:MM:SS ` timestamp, or `None`
@@ -264,6 +273,7 @@ fn on_ask_prompt_denies_a_call_when_stdin_is_not_a_terminal() {
         ),
     );
     let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .arg(&job)
         .stdin(std::process::Stdio::null())
         .output()
@@ -295,6 +305,7 @@ fn agent_sends_the_key_from_the_variable_that_its_profile_names() {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .arg(&job)
         .env("ATAMA_TEST_KEY", "secret-1")
         .output()
@@ -323,26 +334,6 @@ fn agent_sends_the_key_from_the_variable_that_its_profile_names() {
 }
 
 #[test]
-fn sample_foreach_job_writes_one_line_for_each_item() {
-    // Run the sample in a temporary directory, because it writes to
-    // `./output/foreach`.
-    let (dir, job) = job_in_temp_dir("foreach", include_str!("../jobs/sample_foreach.md"));
-    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
-        .arg(&job)
-        .current_dir(&dir)
-        .output()
-        .expect("failed to run atama binary");
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        fs::read_to_string(dir.join("output/foreach/concat.txt")).unwrap(),
-        "[item: apple] has 5 characters\n\
-         [item: banana] has 6 characters\n\
-         [item: cherry] has 6 characters\n"
-    );
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn tavily_search_sends_the_key_from_the_environment() {
     let (url, server) = serve_once(r#"{"results":[]}"#);
     let (dir, job) = job_in_temp_dir(
@@ -351,6 +342,7 @@ fn tavily_search_sends_the_key_from_the_environment() {
     );
 
     let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .arg(&job)
         .env("TAVILY_API_KEY", "key-1")
         .output()
@@ -430,6 +422,7 @@ fn run_atama_in_terminal(args: &[&str], envs: &[(&str, &str)]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_atama"));
     command
         .args(args)
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .env_remove("NO_COLOR")
         .envs(envs.iter().copied())
         .stdin(Stdio::null())
@@ -528,6 +521,7 @@ fn bash_sandbox_fails_if_the_working_directory_is_gone() {
         .arg(&gone)
         .arg(env!("CARGO_BIN_EXE_atama"))
         .arg(&job)
+        .env("ATAMA_STATE_DIR", shared_state_dir())
         .output()
         .expect("failed to run atama binary");
     assert!(!output.status.success(), "{output:?}");
@@ -569,6 +563,7 @@ fn signal_during_a_job(
     fs::write(dir.join("script.sh"), script).unwrap();
     let mut atama = Command::new(env!("CARGO_BIN_EXE_atama"))
         .arg(&job)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
         .stdout(std::process::Stdio::null())
         .spawn()
         .expect("failed to run atama binary");
@@ -603,6 +598,12 @@ fn signal_during_a_job(
         !dir.join("next").exists(),
         "the next task ran after the signal"
     );
+    let (state, _) = status_in(&dir, &[]);
+    assert_eq!(state["status"], "stopped", "state was: {state}");
+    // The state does not say that a task started after the signal.
+    for task in &state["tasks"].as_array().unwrap()[1..] {
+        assert!(task["started_at"].is_null(), "state was: {state}");
+    }
     fs::remove_dir_all(dir).unwrap();
     (status, took, child)
 }
@@ -698,6 +699,346 @@ fn colors_a_warning_red_in_a_terminal() {
              `agent:coder` ignores it. Only `agent:claude-agent` uses `effort=`\x1b[0m"
         )),
         "output was: {output:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runs `atama` with `args` and the state directory `<dir>/runs`.
+fn atama_in(dir: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(args)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .output()
+        .expect("failed to run atama binary")
+}
+
+/// Runs `atama status` with `args` in the state directory `<dir>/runs`, and
+/// returns its JSON (or `null`) and its exit code.
+fn status_in(dir: &std::path::Path, args: &[&str]) -> (serde_json::Value, i32) {
+    let mut all = vec!["status"];
+    all.extend_from_slice(args);
+    let output = atama_in(dir, &all);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let state = serde_json::from_str(&stdout).unwrap_or(serde_json::Value::Null);
+    (state, output.status.code().unwrap_or(-1))
+}
+
+#[test]
+fn status_without_runs_exits_with_2() {
+    let (dir, _) = job_in_temp_dir("status-none", "");
+    let output = atama_in(&dir, &["status"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no runs in"), "stderr was: {stderr}");
+    let output = atama_in(&dir, &["status", "--list"]);
+    assert_eq!(output.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_prints_the_state_of_the_last_run() {
+    let (dir, job) = job_in_temp_dir(
+        "status-done",
+        "# Status job\n## Make\n- actions:\n  - bash printf hello\n\
+         ## Never\n- begin_if: prev task fail\n- actions:\n  - bash printf no\n",
+    );
+    let output = atama_in(&dir, &["run", &job]);
+    assert!(output.status.success());
+
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(state["job"], "Status job");
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["tasks"][0]["status"], "succeeded");
+    assert_eq!(
+        state["tasks"][0]["actions"][0]["action"],
+        "bash printf hello"
+    );
+    assert_eq!(state["tasks"][1]["status"], "skipped");
+
+    let id = state["run_id"].as_str().unwrap().to_string();
+    let (by_id, _) = status_in(&dir, &["--run", &id]);
+    assert_eq!(by_id["run_id"], id.as_str());
+
+    let output = atama_in(&dir, &["status", "--list"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success());
+    assert!(
+        stdout.starts_with(&format!("{id}  succeeded  ")) && stdout.ends_with("Status job\n"),
+        "stdout was: {stdout}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_of_a_failed_run_exits_with_1() {
+    let (dir, job) = job_in_temp_dir("status-failed", "# Job\n## Broken\n- actions: mock fail\n");
+    assert!(!atama_in(&dir, &[&job]).status.success());
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(state["status"], "failed");
+    assert_eq!(state["tasks"][0]["actions"][0]["error"], "mock failure");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_of_an_unknown_run_exits_with_2() {
+    let (dir, job) = job_in_temp_dir("status-unknown", "# Job\n## A\n- actions: mock\n");
+    assert!(atama_in(&dir, &[&job]).status.success());
+    let output = atama_in(&dir, &["status", "--run", "missing"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot read"), "stderr was: {stderr}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_marks_a_run_of_a_dead_process_as_stale() {
+    let (dir, _) = job_in_temp_dir("status-stale", "");
+    let run = dir.join("runs/20261130-091502-1");
+    fs::create_dir_all(&run).unwrap();
+    // No process has the largest process ID.
+    fs::write(
+        run.join("state.json"),
+        r#"{"run_id": "20261130-091502-1", "pid": 2147483647, "status": "running", "tasks": []}"#,
+    )
+    .unwrap();
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 1);
+    assert_eq!(state["status"], "stale");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn keep_runs_removes_the_oldest_runs() {
+    let (dir, job) = job_in_temp_dir("keep-runs", "# Job\n## A\n- actions: mock\n");
+    for _ in 0..3 {
+        assert!(atama_in(&dir, &["--keep-runs", "2", &job]).status.success());
+    }
+    let output = atama_in(&dir, &["status", "--list"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.lines().count(), 2, "stdout was: {stdout}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn dry_run_writes_no_state() {
+    let (dir, job) = job_in_temp_dir("dry-state", "# Job\n## A\n- actions: mock\n");
+    assert!(atama_in(&dir, &["--dry-run", &job]).status.success());
+    assert!(!dir.join("runs").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn warns_and_runs_if_the_state_directory_cannot_be_made() {
+    let (dir, job) = job_in_temp_dir("state-blocked", "# Job\n## A\n- actions: mock\n");
+    // A file where the state directory must be.
+    fs::write(dir.join("runs"), "").unwrap();
+    let output = atama_in(&dir, &[&job]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr was: {stderr}");
+    assert!(
+        stderr.contains("warning: cannot write the progress of the job"),
+        "stderr was: {stderr}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_tree_prints_the_tasks_as_a_tree() {
+    let (dir, job) = job_in_temp_dir(
+        "status-tree",
+        "# Tree job\n## Make\n- actions:\n  - bash printf hi\n## Break\n- actions: mock fail\n",
+    );
+    assert!(!atama_in(&dir, &[&job]).status.success());
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["status", "--tree"])
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .env("LANG", "C")
+        .env_remove("LC_ALL")
+        .env_remove("LC_CTYPE")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stdout.starts_with("Tree job  failed  "),
+        "stdout was: {stdout}"
+    );
+    assert!(stdout.contains("|-- + Make  "), "stdout was: {stdout}");
+    assert!(stdout.contains("`-- x Break  "), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("error: mock failure"),
+        "stdout was: {stdout}"
+    );
+    // stdout is a pipe, so it has no colors.
+    assert!(!stdout.contains('\x1b'), "stdout was: {stdout}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_watch_prints_until_the_run_ends() {
+    let (dir, job) = job_in_temp_dir(
+        "status-watch",
+        "# Watch job\n## Wait\n- actions:\n  - bash sleep 1\n",
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while !dir.join("runs").exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let output = atama_in(&dir, &["status", "--tree", "--watch", "--interval", "0.2"]);
+    child.wait().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "stdout was: {stdout}");
+    // It printed the running job at least once, and the end of the job last.
+    assert!(
+        stdout.matches("Watch job  running").count() >= 1,
+        "stdout was: {stdout}"
+    );
+    let last = stdout.rsplit("Watch job").next().unwrap();
+    assert!(last.starts_with("  succeeded"), "stdout was: {stdout}");
+    // stdout is not a terminal, so it does not clear the screen.
+    assert!(!stdout.contains("\x1b[2J"), "stdout was: {stdout}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_list_cannot_go_with_the_tree() {
+    let (dir, _) = job_in_temp_dir("status-conflict", "");
+    let output = atama_in(&dir, &["status", "--list", "--tree"]);
+    assert_eq!(output.status.code(), Some(2));
+    let output = atama_in(&dir, &["status", "--interval", "1"]);
+    assert_eq!(output.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn status_watch_clears_the_screen_and_colors_in_a_terminal() {
+    let (dir, job) = job_in_temp_dir("status-terminal", "# Term job\n## A\n- actions: mock\n");
+    assert!(atama_in(&dir, &[&job]).status.success());
+    let state = dir.join("runs").display().to_string();
+    let output = run_atama_in_terminal(
+        &["status", "--tree", "--watch"],
+        &[("ATAMA_STATE_DIR", &state), ("LANG", "en_US.UTF-8")],
+    );
+    assert!(
+        output.starts_with("\x1b[2J\x1b[H"),
+        "output was: {output:?}"
+    );
+    assert!(
+        output.contains("\x1b[32m✓ A\x1b[0m"),
+        "output was: {output:?}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn sample_long_running_job_retries_the_flaky_task_and_skips_the_cleanup() {
+    // Run the sample in a temporary directory, with its helper scripts,
+    // because it writes to `./output/long_running`.
+    let (dir, job) = job_in_temp_dir(
+        "long-running",
+        include_str!("../jobs/sample_long_running.md"),
+    );
+    let scripts = dir.join("jobs/scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    for name in ["slow_step.sh", "fail_once.sh"] {
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/");
+        fs::copy(format!("{source}{name}"), scripts.join(name)).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .current_dir(&dir)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .env("SLOW_STEP_SECONDS", "0")
+        .output()
+        .expect("failed to run atama binary");
+    let stdout = strip_timestamps(&String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "stdout was: {stdout}");
+    assert!(
+        stdout.contains("[Upload] retry 1 of 2\n"),
+        "stdout was: {stdout}"
+    );
+    assert!(
+        stdout.contains("[Clean up after a failure] skipped (begin_if not met)\n"),
+        "stdout was: {stdout}"
+    );
+    for item in ["alpha", "beta", "gamma", "delta"] {
+        assert!(
+            stdout.contains(&format!("[Process items] | {item}: done after 0s\n")),
+            "stdout was: {stdout}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.join("output/long_running/report.txt")).unwrap(),
+        "report: started\nreport: done after 0s\n"
+    );
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(state["tasks"][4]["attempts"], 2);
+    assert_eq!(state["tasks"][5]["status"], "skipped");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_long_loop_runs_rounds_and_reports_them() {
+    let completion = |message: &str| {
+        format!(r#"{{"choices":[{{"message":{message}}}],"usage":{{"total_tokens":10}}}}"#)
+    };
+    let replies: Vec<&'static str> = vec![
+        completion(r#"{"role":"assistant","content":"I looked at it."}"#).leak(),
+        completion(
+            r#"{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch done.txt\"}"}}]}"#,
+        )
+        .leak(),
+        completion(r#"{"role":"assistant","content":"Done."}"#).leak(),
+    ];
+    let (url, server) = serve(replies);
+    let (dir, job) = job_in_temp_dir(
+        "long-loop",
+        &format!(
+            "```config\nlocal: model=qwen, base_url={url}\n```\n\
+             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\n```\n\
+             # Loop job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
+             - loop=night\n    - task=Make done.txt.\n"
+        ),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["run", &job])
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .current_dir(&dir)
+        .output()
+        .expect("failed to run atama binary");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("loop=night"), "stdout was: {stdout}");
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].contains("Progress of the earlier rounds:"),
+        "{}",
+        requests[1]
+    );
+    // The loop released its lock.
+    assert!(!dir.join(".atama/loop.lock").exists());
+
+    let (state, code) = status_in(&dir, &[]);
+    assert_eq!(code, 0);
+    let agent = &state["tasks"][0]["actions"][0]["agent"];
+    assert_eq!(agent["round"], 2, "state was: {state}");
+    assert_eq!(agent["max_rounds"], 10);
+    let run_dir = dir.join("runs").join(state["run_id"].as_str().unwrap());
+    let handoff = fs::read_to_string(run_dir.join("handoff-1-1-1.md")).unwrap();
+    assert!(
+        handoff.contains("The final reply of the round:\nI looked at it."),
+        "{handoff}"
     );
     fs::remove_dir_all(dir).unwrap();
 }

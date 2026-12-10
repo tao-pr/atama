@@ -121,6 +121,7 @@ fn profile(base_url: &str) -> ModelProfile {
         token_budget: None,
         thinking: None,
         effort: None,
+        context_window: None,
     }
 }
 
@@ -133,6 +134,7 @@ fn text(content: &str) -> Reply {
         content: Some(content.into()),
         tool_calls: Vec::new(),
         tokens: None,
+        prompt_tokens: None,
     }
 }
 
@@ -148,6 +150,7 @@ fn calls(calls: &[(&str, &str, &str)]) -> Reply {
             })
             .collect(),
         tokens: None,
+        prompt_tokens: None,
     }
 }
 
@@ -643,6 +646,7 @@ fn request_body_has_model_messages_and_tools() {
             content: Some("thinking".into()),
             tool_calls: calls(&[("c1", "bash", r#"{"command":"ls"}"#)]).tool_calls,
             tokens: None,
+            prompt_tokens: None,
         }),
         Message::Tool {
             call_id: "c1".into(),
@@ -705,7 +709,11 @@ fn parses_text_and_tool_call_replies() {
     );
 
     let json = serde_json::from_str(&text_response_with_usage("hi", 42)).unwrap();
-    assert_eq!(parse_reply(&json).unwrap(), with_tokens(text("hi"), 42));
+    let expected = Reply {
+        prompt_tokens: Some(41),
+        ..with_tokens(text("hi"), 42)
+    };
+    assert_eq!(parse_reply(&json).unwrap(), expected);
 
     let incomplete = json!({"choices": [{"message": {"tool_calls": [{}]}}]});
     assert_eq!(parse_reply(&incomplete).unwrap(), calls(&[("", "", "")]));
@@ -1114,6 +1122,7 @@ fn run_loop_sends_the_judge_requests_to_the_judge_model() {
         token_budget: None,
         thinking: None,
         effort: None,
+        context_window: None,
     };
     let env = |name: &str| (name == "JUDGE_KEY").then(|| "judge-secret".to_string());
     let mut out = Vec::new();

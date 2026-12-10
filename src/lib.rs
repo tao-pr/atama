@@ -7,13 +7,17 @@ pub mod budget_block;
 pub mod executor;
 mod http;
 pub mod job;
+pub mod long_loop;
+pub mod loop_block;
 pub mod parser;
 pub mod passer;
 pub mod printer;
 pub mod profile;
+pub mod progress;
 pub mod protect;
 pub mod schema;
 pub mod signals;
+pub mod status_tree;
 pub mod tavily;
 pub mod tools;
 pub mod websearch;
@@ -30,3 +34,4 @@ pub use printer::{
     TIMESTAMP_FORMAT, color_allowed, format_error, format_job, format_warning, local_timestamp,
     print_error, print_job, print_warning, use_color,
 };
+pub use progress::Progress;

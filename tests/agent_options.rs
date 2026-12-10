@@ -31,6 +31,7 @@ fn profile() -> ModelProfile {
         token_budget: None,
         thinking: None,
         effort: None,
+        context_window: None,
     }
 }
 
@@ -181,7 +182,7 @@ fn rejects_invalid_configuration() {
         ),
         (
             vec!["model=m", "base_url=http://x.test"],
-            "unknown option `base_url`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `task=`, `thinking=`, `output_schema=`, \
+            "unknown option `base_url`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, \
              `expertise=`, `max_output=`, `max_iterations=`, `max_time=`, `success_check=`, \
              `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`",
         ),
@@ -268,6 +269,7 @@ fn summary_shows_whether_the_api_key_is_set_but_not_the_key() {
         max_steps: 3,
         token_budget: None,
         max_context: None,
+        context: Default::default(),
         summarizer: None,
         task: "task".into(),
         thinking: None,
@@ -416,7 +418,7 @@ fn rejects_invalid_summarizer_options() {
         (
             AgentType::Summarizer,
             vec!["topic=rust".into()],
-            "unknown option `topic`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `task=`, `thinking=`, `output_schema=`, \
+            "unknown option `topic`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, \
              `expertise=`, `max_output=`, `max_iterations=`, `max_time=`, `success_check=`, \
              `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`"
                 .into(),
@@ -920,4 +922,96 @@ fn judge_model_of_an_autonomous_agent_works_with_on_ask_judge_alone() {
         ],
     );
     assert!(config.is_ok(), "{:?}", config.err());
+}
+
+fn with_window(window: u64) -> ModelProfile {
+    ModelProfile {
+        context_window: Some(window),
+        ..profile()
+    }
+}
+
+#[test]
+fn reads_the_context_policy() {
+    use atama::agent_loop_openai_compat::context::OnContextFull;
+
+    let config = AgentConfig::from_params(
+        AgentType::Coder,
+        &params(&[
+            "model=m",
+            "context_threshold=75%",
+            "on_context_full=handoff",
+            "max_compactions=2",
+            "max_context=30000",
+        ]),
+        Some(&with_window(32_000)),
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.context.window, Some(32_000));
+    assert_eq!(config.context.threshold, 75);
+    assert_eq!(config.context.on_full, OnContextFull::Handoff);
+    assert_eq!(config.context.max_compactions, 2);
+    assert_eq!(config.context.limit(), Some(24_000));
+    let summary = config.summary();
+    assert!(
+        summary.contains(
+            "context_window: 32000\ncontext_threshold: 75%\ncontext limit: 24000\n\
+             on_context_full: handoff\nmax_compactions: 2"
+        ),
+        "{summary}"
+    );
+
+    let config = AgentConfig::from_params(
+        AgentType::Summarizer,
+        &params(&["model=m"]),
+        Some(&profile()),
+        &no_env,
+    )
+    .unwrap();
+    assert_eq!(config.context.limit(), None);
+    assert!(!config.summary().contains("context_window"));
+}
+
+#[test]
+fn the_context_options_need_a_limit() {
+    let error = |options: &[&str], profile: ModelProfile| {
+        let mut all = vec!["model=m"];
+        all.extend_from_slice(options);
+        AgentConfig::from_params(
+            AgentType::Autonomous,
+            &params(&all),
+            Some(&profile),
+            &no_env,
+        )
+        .err()
+        .unwrap()
+    };
+    let with = |extra: &'static str| ["success_check=true", extra];
+    assert_eq!(
+        error(&with("context_threshold=80%"), profile()),
+        "`context_threshold=` needs `context_window=<n>` in model profile `m`"
+    );
+    assert_eq!(
+        error(&with("on_context_full=stop"), profile()),
+        "`on_context_full=` needs a context limit: `max_context=<n>`, or \
+         `context_window=<n>` in model profile `m`"
+    );
+    assert_eq!(
+        error(&with("max_compactions=2"), profile()),
+        "`max_compactions=` needs a context limit: `max_context=<n>`, or \
+         `context_window=<n>` in model profile `m`"
+    );
+    assert_eq!(
+        error(&with("context_threshold=0"), with_window(100)),
+        "`context_threshold=0` is not a percent from 1 to 100, as in `80%`"
+    );
+    assert_eq!(
+        error(&with("on_context_full=drop"), with_window(100)),
+        "`on_context_full=drop` is not `compact`, `handoff` or `stop`"
+    );
+    assert_eq!(
+        error(&with("max_compactions=0"), with_window(100)),
+        "`max_compactions=0` is not a positive number"
+    );
 }

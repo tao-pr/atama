@@ -60,6 +60,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use crate::actor::{Actor, AgentType, ApiVerb, Auth, CLAUDE_AGENT, list_files};
 use crate::agent_loop_claude::definition::EnvironmentDefinition;
@@ -68,6 +69,7 @@ use crate::agent_loop_claude::options::ClaudeAgentConfig;
 use crate::agent_loop_openai_compat::agent_options::AgentConfig;
 use crate::budget_block::{self, BudgetBlocks};
 use crate::job::{Event, Hook, Job, SkipIf, Task, Trigger};
+use crate::loop_block::{self, LoopBlock, LoopBlocks};
 use crate::passer::Passer;
 use crate::profile::{self, Profiles};
 use crate::schema::{self, Schemas};
@@ -107,6 +109,8 @@ enum Block {
     Schema(String),
     /// ```` ```budget:<name> ````: a budget block.
     Budget(String),
+    /// ```` ```loop:<name> ````: a loop block.
+    Loop(String),
     /// ```` ```claude-env:<name> ````: a cloud environment of a
     /// `claude-agent` action.
     ClaudeEnv(String),
@@ -118,6 +122,7 @@ struct Blocks {
     profiles: Profiles,
     schemas: Schemas,
     budgets: BudgetBlocks,
+    loops: LoopBlocks,
     /// The ```` ```claude-env:<name> ```` blocks, by name.
     envs: BTreeMap<String, EnvironmentDefinition>,
 }
@@ -233,6 +238,10 @@ pub fn parse_job_with_warnings(input: &str) -> Result<(Job, Vec<ParseWarning>), 
                     let parsed = budget_block::parse_block(name, lines).map_err(at)?;
                     blocks.budgets.insert(name.to_string(), parsed);
                 }
+                Block::Loop(name) => {
+                    let parsed = loop_block::parse_block(name, lines).map_err(at)?;
+                    blocks.loops.insert(name.to_string(), parsed);
+                }
                 Block::ClaudeEnv(name) => {
                     let parsed = env_block::parse_block(name, lines).map_err(at)?;
                     blocks.envs.insert(name.to_string(), parsed);
@@ -274,6 +283,24 @@ pub fn parse_job_with_warnings(input: &str) -> Result<(Job, Vec<ParseWarning>), 
                 ));
             }
             open_block = Some((line_no, Block::Budget(budget_name.to_string()), Vec::new()));
+            continue;
+        }
+        if let Some(loop_name) = loop_block::block_name(line).filter(|_| !in_code_block) {
+            if name.is_some() {
+                return Err(ParseError::new(
+                    line_no,
+                    "the ```loop:<name> block must come before the `# <job name>` heading",
+                ));
+            }
+            loop_block::check_name(loop_name)
+                .map_err(|message| ParseError::new(line_no, message))?;
+            if blocks.loops.contains_key(loop_name) {
+                return Err(ParseError::new(
+                    line_no,
+                    format!("loop block `{loop_name}` is defined twice"),
+                ));
+            }
+            open_block = Some((line_no, Block::Loop(loop_name.to_string()), Vec::new()));
             continue;
         }
         if let Some(schema_name) = schema::block_name(line).filter(|_| !in_code_block) {
@@ -534,6 +561,7 @@ pub fn parse_job_with_warnings(input: &str) -> Result<(Job, Vec<ParseWarning>), 
             Block::Config => "```config".to_string(),
             Block::Schema(name) => format!("```json:{name}"),
             Block::Budget(name) => format!("```budget:{name}"),
+            Block::Loop(name) => format!("```loop:{name}"),
             Block::ClaudeEnv(name) => format!("```claude-env:{name}"),
         };
         return Err(ParseError::new(
@@ -635,6 +663,24 @@ fn parse_action(
         }
     }
     let error = |message| ParseError::new(line, message);
+    // `loop=<name>` selects a loop block. It is not an option of the agent.
+    let looped = match agent_actor {
+        Actor::AgentTool { params, .. } | Actor::ClaudeAgent { params, .. } => {
+            loop_block::take(params, &blocks.loops).map_err(error)?
+        }
+        _ => None,
+    };
+    if looped.is_some() && matches!(actor, Actor::ForEach(_)) {
+        return Err(error(
+            "`foreach` cannot run an action with `loop=`, because each line would run a long \
+             loop"
+                .to_string(),
+        ));
+    }
+    let agent_actor = match &mut actor {
+        Actor::ForEach(inner) => inner.as_mut(),
+        other => other,
+    };
     match agent_actor {
         Actor::AgentTool {
             agent,
@@ -699,6 +745,27 @@ fn parse_action(
             if let Some(name) = params.iter().find_map(|p| p.strip_prefix("model=")) {
                 *profile = Some(profile::find(name, &blocks.profiles).map_err(error)?);
             }
+            // The server of a Managed Agent compacts the context itself, and
+            // decides when.
+            if let Some(window) = profile.as_ref().and_then(|p| p.context_window) {
+                warnings.push(ParseWarning {
+                    line,
+                    message: format!(
+                        "model profile `{}` sets `context_window={window}`, but \
+                         `{CLAUDE_AGENT}` ignores it, because the server compacts the context",
+                        profile.as_ref().map_or("", |p| p.name.as_str())
+                    ),
+                });
+            }
+            if params.iter().any(|p| p.starts_with("context_threshold=")) {
+                warnings.push(ParseWarning {
+                    line,
+                    message: format!(
+                        "`{CLAUDE_AGENT}` ignores `context_threshold=`, because the server \
+                         decides when it compacts the context"
+                    ),
+                });
+            }
             // The judge of `on_ask=judge` is the judge of an `autonomous`
             // agent, so its profile is an OpenAI compatible one.
             if let Some(name) = params.iter().find_map(|p| p.strip_prefix("judge_model=")) {
@@ -728,7 +795,94 @@ fn parse_action(
         }
         _ => {}
     }
-    Ok(actor)
+    match looped {
+        Some(block) => wrap_loop(actor, block, blocks, line, warnings),
+        None => Ok(actor),
+    }
+}
+
+/// Makes the agent action `actor` an [`Actor::Looped`] with `block`, and
+/// resolves the profile of the judge of `success:`.
+///
+/// Fails if neither the block nor the action has a check, the block has
+/// `max_cost_usd:` and the action is not `agent:claude-agent`, or the block
+/// has `success:` without a judge profile. Warns if a tool call can wait
+/// for an answer at the terminal in a loop of more than one hour.
+fn wrap_loop(
+    actor: Actor,
+    block: LoopBlock,
+    blocks: &Blocks,
+    line: usize,
+    warnings: &mut Vec<ParseWarning>,
+) -> Result<Actor, ParseError> {
+    let error = |message: String| ParseError::new(line, message);
+    let name = &block.name;
+    let claude = matches!(actor, Actor::ClaudeAgent { .. });
+    let (params, profile) = match &actor {
+        Actor::AgentTool {
+            params,
+            profile,
+            budget_block,
+            ..
+        } => {
+            let merged = match budget_block {
+                Some(budget) => budget.merge(params),
+                None => params.clone(),
+            };
+            (merged, profile.clone())
+        }
+        other => (other.agent_params().to_vec(), None),
+    };
+    let value = |key: &str| {
+        params
+            .iter()
+            .find_map(|param| param.strip_prefix(&format!("{key}=")).map(str::to_string))
+    };
+    if !block.has_checks() && value("success_check").is_none() && value("success").is_none() {
+        return Err(error(format!(
+            "loop block `{name}` and the action have no check, so the loop cannot end with \
+             success. Set `success_check:` or `success:` in the block"
+        )));
+    }
+    if block.max_cost_cents.is_some() && !claude {
+        return Err(error(format!(
+            "loop block `{name}` has `max_cost_usd:`, but only `{CLAUDE_AGENT}` has a cost. Use \
+             `total_token_budget:`"
+        )));
+    }
+    let judge_profile = match (&block.success, &block.judge_model) {
+        (None, _) => None,
+        (Some(_), Some(judge)) => Some(Box::new(
+            profile::find(judge, &blocks.profiles).map_err(error)?,
+        )),
+        (Some(_), None) if claude => {
+            return Err(error(format!(
+                "loop block `{name}` has `success:`, so it needs `judge_model:` for an \
+                 `{CLAUDE_AGENT}` action, because the judge uses an OpenAI compatible model"
+            )));
+        }
+        (Some(_), None) => profile.map(Box::new),
+    };
+    let autonomy = value("autonomy").unwrap_or_else(|| match claude {
+        true => "ask_if_risky".to_string(),
+        false => "no_ask".to_string(),
+    });
+    let on_ask = value("on_ask").unwrap_or_else(|| "prompt".to_string());
+    if autonomy != "no_ask" && on_ask == "prompt" && block.max_time > Duration::from_secs(3600) {
+        warnings.push(ParseWarning {
+            line,
+            message: format!(
+                "a tool call of this action waits for an answer at the terminal \
+                 (`autonomy={autonomy}`, `on_ask=prompt`), but loop block `{name}` can run for \
+                 more than one hour. Set `on_ask=judge` or `on_ask=deny`"
+            ),
+        });
+    }
+    Ok(Actor::Looped {
+        inner: Box::new(actor),
+        block: Box::new(block),
+        judge_profile,
+    })
 }
 
 /// Sets `params` of an agent action from the list of its `options`. Each

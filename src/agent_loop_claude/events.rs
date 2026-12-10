@@ -43,6 +43,9 @@ pub enum SessionEvent {
     StatusRescheduled { id: String },
     /// `session.status_terminated`: the session accepts no more events.
     StatusTerminated { id: String },
+    /// `agent.thread_context_compacted`: the server compacted the
+    /// conversation of the session to fit the context window.
+    ContextCompacted { id: String },
     /// `session.usage`: the usage of the session up to now.
     Usage { id: String, usage: Usage },
     /// `session.error`.
@@ -69,6 +72,7 @@ impl SessionEvent {
             | SessionEvent::StatusIdle { id, .. }
             | SessionEvent::StatusRescheduled { id }
             | SessionEvent::StatusTerminated { id }
+            | SessionEvent::ContextCompacted { id }
             | SessionEvent::Usage { id, .. }
             | SessionEvent::Error { id, .. }
             | SessionEvent::Other { id, .. } => id,
@@ -188,6 +192,7 @@ pub fn parse_event(event: &Value) -> Result<SessionEvent, String> {
         },
         "session.status_rescheduled" => SessionEvent::StatusRescheduled { id },
         "session.status_terminated" => SessionEvent::StatusTerminated { id },
+        "agent.thread_context_compacted" => SessionEvent::ContextCompacted { id },
         "session.usage" => SessionEvent::Usage {
             id,
             usage: Usage::from_json(&event["usage"]),

@@ -173,7 +173,7 @@ pub fn message_json(message: &Message) -> Value {
 }
 
 /// Reads the reply from `choices[0].message` of a chat completions response,
-/// and its tokens from `usage.total_tokens`. Returns `None` if the response
+/// and its tokens from `usage.total_tokens` and `usage.prompt_tokens`. Returns `None` if the response
 /// has no message.
 pub fn parse_reply(json: &Value) -> Option<Reply> {
     let message = json.get("choices")?.get(0)?.get("message")?;
@@ -200,6 +200,10 @@ pub fn parse_reply(json: &Value) -> Option<Reply> {
         tokens: json
             .get("usage")
             .and_then(|usage| usage.get("total_tokens"))
+            .and_then(Value::as_u64),
+        prompt_tokens: json
+            .get("usage")
+            .and_then(|usage| usage.get("prompt_tokens"))
             .and_then(Value::as_u64),
     })
 }

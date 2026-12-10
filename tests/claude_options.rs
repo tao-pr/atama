@@ -1,6 +1,7 @@
 //! Tests of the options of a `claude-agent` action in
 //! `src/agent_loop_claude/options.rs`.
 
+use atama::agent_loop_openai_compat::context::OnContextFull;
 use std::time::Duration;
 
 use atama::agent_loop_claude::definition::{AgentDefinition, EnvironmentDefinition, Networking};
@@ -23,6 +24,7 @@ fn profile() -> ModelProfile {
         token_budget: Some(50_000),
         thinking: None,
         effort: None,
+        context_window: None,
     }
 }
 
@@ -94,6 +96,8 @@ fn a_minimal_action_gets_the_defaults() {
             max_cost_cents: None,
             token_budget: Some(50_000),
             max_turns: DEFAULT_MAX_TURNS,
+            on_context_full: Default::default(),
+            max_compactions: 5,
             output_schema: None,
             success_check: None,
         }
@@ -119,6 +123,9 @@ fn reads_every_option() {
         "max_cost_usd=2.5",
         "token_budget=100_000",
         "max_turns=4",
+        "context_threshold=90%",
+        "on_context_full=stop",
+        "max_compactions=2",
         "output_schema=papers",
         "success_check=test -s papers.json",
     ])
@@ -147,9 +154,11 @@ fn reads_every_option() {
     assert_eq!(config.max_cost_cents, Some(250));
     assert_eq!(config.token_budget, Some(100_000));
     assert_eq!(config.max_turns, 4);
+    assert_eq!(config.on_context_full, OnContextFull::Stop);
+    assert_eq!(config.max_compactions, 2);
     assert_eq!(config.output_schema.as_deref(), Some("papers"));
     assert_eq!(config.success_check.as_deref(), Some("test -s papers.json"));
-    assert_eq!(OPTION_KEYS.len(), 22);
+    assert_eq!(OPTION_KEYS.len(), 25);
 }
 
 #[test]

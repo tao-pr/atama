@@ -154,6 +154,7 @@ its own output. The main actor types are:
 - `ReadFile` (`read_file [path]`) reads a text file. Without a path, the input, trimmed, is the path. It fails on an input with more than one line. The output is the content of the file, unchanged. `read_file` in `src/actor.rs` runs it.
 - `ListFiles` (`list_files [dir=<path>] [pattern=<glob>]`) lists the files of one directory whose names match a glob. The default pattern is `*`. Without `dir=`, the input, trimmed, is the directory. It does not go into subdirectories. The output is one path per line, sorted. `src/actor/list_files.rs` runs it and has the glob matcher.
 - `WriteFile` (`write_file <path>`) writes its input to a file, and makes the missing parent directories. The output is the input, unchanged, as with `tee`. `write_file` in `src/actor.rs` runs it.
+- `Looped` (an agent action with `loop=<name>`) runs the agent action in rounds until the checks of its loop block pass. See "Long loops" below.
 - `MockPlaceholder` (`mock`) passes its input on unchanged. `MockFail` (`mock fail`) always fails.
 
 `ApiCall` and `DownloadFromUrl` can take an `Auth`. A `Passer` (`src/passer.rs`)
@@ -521,19 +522,53 @@ for example a daemon or `osascript`. Tests are in `tests/protect.rs`.
 
 ### Context compaction
 
-`max_context=<n>` (`AgentConfig::max_context`, `AgentToolLoop::max_context`)
-works for every agent type. Without it, the loop never summarizes. Before
-each request, `run_with` estimates the tokens of the conversation with
-`context::estimate_tokens`: the characters of the JSON of the messages,
-divided by `CHARS_PER_TOKEN` (4). If the estimate is more than the limit,
-`AgentToolLoop::compact` sends `context::summary_request` with
-`ChatClient::chat_without_tools` and no format, adds the tokens of the
-reply to the budget, and replaces the conversation with
-`context::compacted`: the system prompt, the task, and one user message
-that starts with `SUMMARY_HEADER`. The request of the step then goes with
-the compacted conversation. A failed summary request fails the run.
-`judge::evidence` includes the summary, so the success judge sees the
-earlier work. Tests are in `tests/context.rs`.
+`context::ContextPolicy` (`AgentConfig::context`, `AgentToolLoop::context`)
+works for every agent type. It has `context_window=` of the model profile
+(`ModelProfile::context_window`), `context_threshold=` (default
+`DEFAULT_CONTEXT_THRESHOLD`, 80%), `max_context=`, `on_context_full=`
+(`OnContextFull`, default `compact`) and `max_compactions=` (default
+`DEFAULT_MAX_COMPACTIONS`, 5). `ContextPolicy::limit` is the threshold of
+the window, or `max_context=`, the lower of the two. Without both, the loop
+never acts on its context. `AgentConfig::from_params` fails on
+`context_threshold=` without a window, and on `on_context_full=` or
+`max_compactions=` without a limit.
+
+Before each request, `run_with` estimates the tokens of the next request
+with `context::estimate_next`. If the last reply had `usage.prompt_tokens`
+(`Reply::prompt_tokens`), the estimate is that number and
+`context::estimate_tokens` of the messages after that request. Else it is
+`estimate_tokens` of all messages: the characters of their JSON, divided by
+`CHARS_PER_TOKEN` (4). Over the limit, `run_with` does what
+`on_context_full=` says:
+
+- `compact`: `AgentToolLoop::compact` calls `AgentToolLoop::summarize`,
+  which sends `context::summary_request` with
+  `ChatClient::chat_without_tools` and no format, and adds the tokens of the
+  reply to the budget. It replaces the conversation with
+  `context::compacted`: the system prompt, the task, and one user message
+  that starts with `SUMMARY_HEADER`. After `max_compactions`, the next time
+  over the limit fails with `StopReason::Context` and
+  `ContextStop::Compactions`.
+- `handoff`: `summarize` makes the summary, and the run fails with it. The
+  loop keeps it as a `context::Handoff` (`AgentToolLoop::handoff`). In a
+  long loop, the next round starts from it (see "Long loops" below).
+- `stop`: the run fails with `ContextStop::Full`.
+
+If the first request (two messages) is over the limit of a window, the run
+fails with `ContextStop::FirstRequest`. With `max_context=` alone, it goes,
+as before. A failed summary request fails the run. `judge::evidence`
+includes the summary, so the success judge sees the earlier work. The loop
+reports each compaction, handoff and stop to the progress as the events
+`compacted`, `handoff` and `context_full`. Tests are in `tests/context.rs`.
+
+`agent:claude-agent` takes `on_context_full=` and `max_compactions=`
+(`ClaudeAgentConfig`). The server compacts the session itself, and sends
+`agent.thread_context_compacted` (`SessionEvent::ContextCompacted`).
+`ClaudeAgentRun` counts the events in `Session::compactions`. With
+`compact`, it interrupts the session and fails after more than
+`max_compactions`. With `handoff` or `stop`, it does so at the first
+event. It accepts `context_threshold=` and ignores it, and the parser
+warns about it and about `context_window=` of its profile.
 
 ### Budget blocks
 
@@ -560,13 +595,93 @@ the options of its budget block. It reads the options as
 `AgentConfig::from_params` does, but it does not read the API key. So an
 invalid option stops the job before it starts.
 
+## Long loops
+
+An agent action with `loop=<name>` runs in rounds until the checks of the
+```` ```loop:<name> ```` block pass. `ACTIONS.md` describes the keys for the
+users of Atama. The code is in two files:
+
+- `src/loop_block.rs` has `LoopBlock`, `OnStall`, `HandoffMode` and
+  `parse_block`. `take` removes `loop=` from the options of an action and
+  returns the block.
+- `src/long_loop.rs` has `LongLoop`, `RoundOutcome`, `RoundResult`,
+  `RoundLimits`, `LoopLock`, `fingerprint` and `check_hash`.
+
+`parse_job` reads each block with `loop_block::parse_block`. `parse_action`
+takes `loop=` before it reads the options of the agent, and `wrap_loop`
+makes an `Actor::Looped` with the agent action, the block and the profile
+of the judge. The judge profile is the profile of `judge_model:`, else the
+profile of an `agent:<type>` action. `wrap_loop` also applies the rules
+that stop a job: a loop without a check in the block or in the action,
+`max_cost_usd:` on an action that is not `agent:claude-agent`, `success:`
+on an `agent:claude-agent` action without `judge_model:`, and `loop=` in a
+`foreach`. It warns about a tool call that waits at the terminal in a loop
+of more than one hour.
+
+`Actor::act_round` runs one round of an agent action with `RoundLimits`,
+and returns a `RoundResult`: a `RoundOutcome`, the tokens and the cost of
+the round. `Actor::act_reported` calls it with the default limits for an
+action without a loop, and `RoundResult::into_result` makes the result
+that existed before. The outcomes are:
+
+- `Done`: the final reply, after the checks of the action.
+- `Handoff`: the round ended without a final reply, but with a summary.
+- `Failed`: the round ended without a final reply and without a summary.
+- `Fatal`: the round failed before it read its configuration, so a next
+  round fails the same way. It ends the loop.
+
+`AgentToolLoop::round_limits` and `ClaudeAgentRun::round_limits` take the
+limits. The run uses the lower of its own `max_time=`, `token_budget=` and
+`max_cost_usd=` and the limits of the loop. In a loop, a full context ends
+the round with a handoff, unless the options set `on_context_full=`, and
+so does the compaction after `max_compactions=`. With `handoff: summary`,
+`AgentToolLoop::run_with` asks the model for a summary of a run that
+stopped at a limit (`summarize_failed_run`), but not after the time or the
+token budget is used. `run_steps` keeps the conversation and the budget in
+a `RunState`, so that they stay after an error. A `claude-agent` round
+uses its last `agent.message` as the summary, and gets no extra request.
+`AgentToolLoop::round_result` and `ClaudeAgentRun::run_round` make the
+`RoundResult`.
+
+`actor::run_looped` makes a `LongLoop` with the judge client, and calls
+`LongLoop::run` with a closure that runs `Actor::act_round`. `LongLoop::run`
+takes the lock `.atama/loop.lock` (`LOCK_PATH`), and then runs each round:
+
+1. It stops at a signal, at `max_time`, at `total_token_budget` or at
+   `max_cost_usd`.
+2. It reports `round_started` and runs the round with `round_input`: the
+   input of the action and the handoff under `HANDOFF_HEADER`.
+3. `LongLoop::check` runs `success_check` with a `CommandCheck` and the
+   deadline of the loop, then `success` with a `SuccessJudge`. The judge
+   runs only on a `Done` round. Without a check in the block, a `Done`
+   round passes. A `Fatal` round ends the loop.
+4. If the checks failed, it compares `check_hash` of the failure and the
+   `fingerprint` of the working directory with the round before, counts
+   the stalls, adds the round to the handoff, writes the handoff file
+   (`ActionProgress::write_handoff`), reports `round_ended`, and waits
+   `pause`.
+
+`handoff_text` keeps the handoff under `MAX_HANDOFF_CHARS`: the oldest
+rounds get one line each, and then go away. The builder methods of
+`LongLoop` (`judge_client`, `clock`, `sleep`, `lock_path`, `fingerprint`,
+`progress`) replace its parts in tests. The agent state has `round`,
+`max_rounds`, `stalls`, `loop_tokens` and `loop_time_limit_s`, and the tree
+shows them.
+
+Tests of the blocks are in `tests/loop_block.rs`, of the parser in
+`tests/loop_parser.rs`, and of the loop in `tests/long_loop.rs`, with
+closures as rounds. Tests of the rounds of the agents are in
+`tests/agent_round.rs` and `tests/claude_agent.rs`. A test that takes the
+lock file of the working directory must run alone in its test binary, so
+`tests/agent_round.rs` runs them in one test. `tests/cli.rs` runs a whole
+loop with a mock server.
+
 ## Claude agent
 
 `src/agent_loop_claude.rs` is the start of the `claude-agent` agent type.
 It runs a Claude Managed Agent with the Managed Agents API (`/v1/agents`,
 `/v1/environments`, `/v1/sessions`), not with `/chat/completions`. It does
-not change the OpenAI compatible loop. `PLAN-claude-agent.md` has the plan
-and the status of each phase. A job file can have an `agent:claude-agent`
+not change the OpenAI compatible loop. A job file can have an `agent:claude-agent`
 action, and `ClaudeAgentRun` (`src/agent_loop_claude/run.rs`) runs it.
 
 The modules are:
@@ -619,6 +734,85 @@ Tests are in `tests/claude_api.rs`, `tests/claude_sse.rs`,
 `tests/claude_lock.rs`. Tests of a whole run are in `tests/claude_agent.rs`, with a mock `AgentsApi` and scripted streams. Tests of `approval.rs` are in `tests/tools.rs`. Tests must not call the real API. Use a local
 mock server, as `tests/claude_api.rs` does, or a mock `AgentsApi`.
 
+## Progress
+
+`src/progress.rs` records the progress of each job run, for the
+`atama status` command. `PLAN-long-loop.md` has the plan. Phases 1 to 4
+are done: tasks, actions, the progress of agents, the tree view, the
+context policy and the long loop.
+
+The CLI in `src/main.rs` has two subcommands. `atama run <file>` runs a
+job, and `atama <file>` does the same (`args_conflicts_with_subcommands`
+of clap). `atama status` prints the state of a run.
+
+A run that is not a dry run calls `Progress::start`. It makes the
+directory `<state dir>/<run id>/`. The state directory is
+`ATAMA_STATE_DIR`, else `.atama/runs` (`progress::state_dir`). The run ID
+is `<yyyymmdd-hhmmss>-<pid>`, with `-2`, `-3` and so on if the directory
+exists. `progress::prune` then removes the oldest runs, so that
+`--keep-runs` runs stay (default `DEFAULT_KEEP_RUNS`, 20). It never
+removes a running run whose process exists. If Atama cannot make the
+directory, `main` prints a warning, and the job runs with
+`Progress::disabled`.
+
+`Executor::progress` gives the handle to the executor. The executor reports
+each pass, each task start and end, and each action start and end. Before
+each report, it sets `next` with `executor::next_tasks`: the tasks that did
+not run yet and whose `begin_if` can still be true.
+
+`Progress::action` makes an `ActionProgress`, the handle of one action.
+The executor gives it to the runner with `ActionRunner::run_reported` and
+`ActionRunner::run_parallel_reported`. Their defaults ignore it, so a test
+runner needs only `run`. `ActorRunner` passes it to `Actor::act_reported`,
+which gives it to `AgentToolLoop::progress`, `ClaudeAgentRun::progress`
+and each run of a `foreach`. For parallel actions, each thread of
+`ActorRunner` reports the start and the end of its own action.
+`Progress::action_ended` changes nothing for an action that does not run,
+so the executor can report the end again without harm.
+
+An agent reports an `AgentState` with `ActionProgress::agent`: its step,
+iteration or turn, tokens, estimated context, tool calls, last check
+failure, time limit and session. These reports only change the state and
+wake the writer thread (`spawn_writer`). The thread writes the state at
+most every `WRITE_INTERVAL` (500 ms), so the agent never waits for the
+disk. It holds a `Weak` reference, and stops when the run is gone.
+`ActionProgress::agent_event` writes an event and the state at once. The
+loop uses it for `compacted` and `check_failed`. `Progress::flush` writes
+the state now. `AgentState::set_last_check` joins the lines of an error
+with ` / `, and cuts the text after `MAX_CHECK_CHARS`.
+
+Each report (`Progress::update`) changes the state, appends one line to
+`events.jsonl`, and writes `state.json`, all under one lock. It writes the
+state to `state.json.tmp` and renames it. The lock matters, because the
+signal watcher thread calls `Progress::stopped` while the executor can
+still report. After the job ended, a report changes nothing. A failed write
+prints one warning, and the job goes on.
+
+`atama status` reads the state with `progress::read_state`. If the state
+says `running` and `progress::process_alive` finds no process with its
+`pid`, the status becomes `stale`. For a running job, `read_state`
+computes `elapsed_s` of the job and of each running task and action again,
+so a reader gets the current time without new writes.
+`progress::exit_code` gives 0 for a running or succeeded job, and 1 for
+another job. No run is 2. `progress::list_line` makes a line of `--list`.
+
+`src/status_tree.rs` writes a state as a tree for `--tree`
+(`status_tree::render`). It shows the actions of a running or failed task,
+and the agent lines of a running or failed action. It colors by status,
+with `printer::paint`, and shows the context in yellow at
+`CONTEXT_WARNING` (80%). `status_tree::unicode_allowed` reads `LC_ALL`,
+`LC_CTYPE` and `LANG`. Without UTF-8, the tree uses ASCII. `--watch`
+prints again every `--interval` seconds until the status is not
+`running`, and clears the screen only on a terminal.
+
+Tests of the module and of the reports of the executor are in
+`tests/progress.rs`, with a fake clock (`Progress::start_with`). Tests of
+the reports of the OpenAI compatible loop are in `tests/agent_progress.rs`,
+and of `ClaudeAgentRun` in `tests/claude_agent.rs`. Tests of the tree are
+in `tests/status_tree.rs`. Tests of the subcommands are in `tests/cli.rs`. Each test that runs `atama` sets
+`ATAMA_STATE_DIR` to a temporary directory, so that no test writes to
+`.atama/runs` of the project.
+
 ## Signals
 
 `actor::run_process` runs every command in its own process group, and puts
@@ -629,11 +823,14 @@ command runs. `main` calls `signals::install`, which handles `SIGINT`,
 1. The signal handler sets the stopping flag and writes the signal number to a pipe.
 2. A watcher thread reads the pipe and calls `signals::terminate_groups`. It sends the same signal to each running group.
 3. After `GRACE` (2 seconds), it kills the groups that still run with `SIGKILL`.
-4. Atama stops with the same signal, so the exit status names it.
+4. It calls the function of `signals::on_stop`, if `main` set one. `main` uses it to write the `stopped` state of the run (see "Progress" above).
+5. Atama stops with the same signal, so the exit status names it.
 
 After the signal, `signals::wait_if_stopping` makes a thread that is about
 to start a command, and `main` at the end of the job, wait for the watcher
-thread. So no new command or task starts. A command that started just
+thread. The executor also calls it before it reports the start of a task or
+an action. So no new command or task starts, and the state does not say
+that one started. A command that started just
 before the signal also gets the signal, because each pass of
 `terminate_groups` reads the list again. The
 background commands of a bash script ignore `SIGINT`, so Ctrl-C kills them
@@ -659,6 +856,9 @@ of each reply shows its tokens and the used budget.
 
 ### Model, debug output and tests
 
+`MODEL_PROFILE.md` describes each setting of a model profile for the users
+of Atama. Update it when you add or change a setting.
+
 `thinking=false` makes `AgentConfig::thinking` `Some(false)`. A model
 profile can also set `thinking=`, and the option of the action replaces
 it, as with `token_budget=`. The judge client uses the `thinking` of its
@@ -671,7 +871,7 @@ its default.
 
 The model comes from a model profile (`src/profile.rs`). A job file can
 start with a ```` ```config ```` block, before the `# <name>` heading. Each
-line is `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>]`, and
+line is `<name>: model=<id>, base_url=<url>[, api_key=<ENV_VAR>][, token_budget=<n>][, thinking=<true|false>][, effort=<level>][, context_window=<n>]`, and
 `ModelProfile::from_str` reads it. `parse_job` reads the block with
 `profile::parse_profiles`, and `parse_action` uses `profile::resolve` to
 put the profile that `model=<name>` names into `Actor::AgentTool::profile`.

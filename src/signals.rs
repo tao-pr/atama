@@ -28,6 +28,7 @@ pub const SLOTS: usize = 256;
 
 #[cfg(unix)]
 mod unix {
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -42,6 +43,17 @@ mod unix {
 
     /// Whether Atama got a termination signal.
     static STOPPING: AtomicBool = AtomicBool::new(false);
+
+    /// The function that runs after the commands stopped, and before Atama
+    /// stops with the signal.
+    static ON_STOP: OnceLock<Box<dyn Fn(i32) + Send + Sync>> = OnceLock::new();
+
+    /// Sets a function that the watcher thread calls with the signal, after
+    /// the commands stopped and before Atama stops. Only the first call
+    /// sets it. `main` uses it to write the progress of the job.
+    pub fn on_stop(function: impl Fn(i32) + Send + Sync + 'static) {
+        let _ = ON_STOP.set(Box::new(function));
+    }
 
     /// Whether Atama got a termination signal and is stopping.
     pub fn stopping() -> bool {
@@ -154,6 +166,9 @@ mod unix {
         thread::spawn(move || {
             let signal = read_signal(read_end);
             terminate_groups(signal, super::GRACE);
+            if let Some(function) = ON_STOP.get() {
+                function(signal);
+            }
             #[cfg(coverage)]
             write_coverage();
             // SAFETY: the default action of the signal stops Atama with it,
@@ -204,7 +219,7 @@ mod unix {
 
 #[cfg(unix)]
 pub use unix::{
-    Registered, install, kill_group, register, running_groups, stopping, terminate_groups,
+    Registered, install, kill_group, on_stop, register, running_groups, stopping, terminate_groups,
     wait_if_stopping,
 };
 
@@ -222,6 +237,8 @@ mod other {
 
     pub fn install() {}
 
+    pub fn on_stop(_function: impl Fn(i32) + Send + Sync + 'static) {}
+
     pub fn stopping() -> bool {
         false
     }
@@ -230,4 +247,4 @@ mod other {
 }
 
 #[cfg(not(unix))]
-pub use other::{Registered, install, register, stopping, wait_if_stopping};
+pub use other::{Registered, install, on_stop, register, stopping, wait_if_stopping};

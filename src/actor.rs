@@ -15,8 +15,11 @@ use crate::agent_loop_claude::definition::EnvironmentDefinition;
 use crate::agent_loop_openai_compat::AgentToolLoop;
 use crate::budget_block::BudgetBlock;
 use crate::http::{agent, read_response};
+use crate::long_loop::{LongLoop, RoundLimits, RoundResult};
+use crate::loop_block::LoopBlock;
 use crate::passer::Passer;
 use crate::profile::ModelProfile;
+use crate::progress::ActionProgress;
 use crate::schema::OutputSchema;
 use crate::tavily::SearchConfig;
 use crate::websearch::WebSearchOptions;
@@ -152,6 +155,19 @@ pub enum Actor {
     /// Runs a command in bash inside the macOS sandbox (`sandbox-exec`), with
     /// the profile [`SANDBOX_PROFILE`]. Carries stdout as output.
     BashSandbox { cmd: String, params: Vec<String> },
+    /// Runs an agent action again and again, in rounds, until the checks of
+    /// its loop block pass (see [`crate::long_loop`]). Carries the output of
+    /// the round whose checks passed as output.
+    Looped {
+        /// The agent action of each round.
+        inner: Box<Actor>,
+        /// The ```` ```loop:<name> ```` block that `loop=<name>` names.
+        block: Box<LoopBlock>,
+        /// The profile of the judge of `success:`: the profile of
+        /// `judge_model:` of the block, else the profile of the action. The
+        /// job parser sets it.
+        judge_profile: Option<Box<ModelProfile>>,
+    },
     /// Does nothing. Carries its input as output unchanged.
     MockPlaceholder,
     /// Always fails, to emulate a failing action.
@@ -261,6 +277,20 @@ impl Actor {
     /// [`Actor::WebSearch`] writes its options and the Tavily response to it
     /// (see [`WebSearchOptions::search`]). The other actors ignore `debug`.
     pub fn act_with(&self, input: &str, debug: Option<&mut dyn Write>) -> Result<String, String> {
+        self.act_reported(input, debug, &ActionProgress::disabled())
+    }
+
+    /// Carries out the action like [`Actor::act_with`]. An
+    /// [`Actor::AgentTool`] and an [`Actor::ClaudeAgent`] report their
+    /// steps, tokens and context to `progress` (see
+    /// [`crate::progress::AgentState`]). A [`Actor::ForEach`] passes it to
+    /// each run. The other actors ignore it.
+    pub fn act_reported(
+        &self,
+        input: &str,
+        debug: Option<&mut dyn Write>,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
         match self {
             Actor::BashScript { cmd, params } => run_bash(cmd, params, input, None),
             Actor::BashSandbox { cmd, params } => run_bash_sandbox(cmd, params, input),
@@ -285,6 +315,52 @@ impl Actor {
                 mime,
                 output_dir,
             } => download(url, auth.as_ref(), mime.as_deref(), output_dir.as_deref()),
+            Actor::AgentTool { .. } | Actor::ClaudeAgent { .. } => self
+                .act_round(input, debug, progress, RoundLimits::default())
+                .into_result(),
+            Actor::Looped {
+                inner,
+                block,
+                judge_profile,
+            } => run_looped(
+                inner,
+                block,
+                judge_profile.as_deref(),
+                input,
+                debug,
+                progress,
+                &|name| std::env::var(name).ok(),
+            ),
+            Actor::TavilySearch { params } => {
+                SearchConfig::from_params(params, input, |name| std::env::var(name).ok())?.search()
+            }
+            Actor::WebSearch(options) => options.search(&|name| std::env::var(name).ok(), debug),
+            Actor::ForEach(action) => for_each(action, input, debug, progress),
+            Actor::ReadFile { path } => read_file(path.as_deref(), input),
+            Actor::ListFiles { dir, pattern } => {
+                list_files::list_files(dir.as_deref(), pattern, input)
+            }
+            Actor::WriteFile { path } => write_file(path, input),
+            Actor::MockPlaceholder => Ok(input.to_string()),
+            Actor::MockFail => Err("mock failure".to_string()),
+        }
+    }
+}
+
+impl Actor {
+    /// Carries out the action like [`Actor::act_reported`], as one round of
+    /// a long loop with `limits`, and returns how the round ended and what it
+    /// used (see [`crate::long_loop`]). Only an [`Actor::AgentTool`] and an
+    /// [`Actor::ClaudeAgent`] use `limits`, and only they can end with a
+    /// handoff. Each other actor ends with its output or its error.
+    pub fn act_round(
+        &self,
+        input: &str,
+        debug: Option<&mut dyn Write>,
+        progress: &ActionProgress,
+        limits: RoundLimits,
+    ) -> RoundResult {
+        match self {
             Actor::AgentTool {
                 agent,
                 params,
@@ -296,15 +372,18 @@ impl Actor {
                 let mut agent_loop = AgentToolLoop::new(*agent)
                     .schema_block(output_schema.clone())
                     .budget_block(budget_block.clone())
-                    .judge_profile(judge_profile.as_deref().cloned());
-                match debug {
+                    .judge_profile(judge_profile.as_deref().cloned())
+                    .round_limits(limits)
+                    .progress(progress.clone());
+                let result = match debug {
                     Some(debug) => {
-                        agent_loop
-                            .debug(debug)
-                            .run_loop(params, profile.as_ref(), input)
+                        let mut agent_loop = agent_loop.debug(debug);
+                        let result = agent_loop.run_loop(params, profile.as_ref(), input);
+                        return agent_loop.round_result(result);
                     }
                     None => agent_loop.run_loop(params, profile.as_ref(), input),
-                }
+                };
+                agent_loop.round_result(result)
             }
             Actor::ClaudeAgent {
                 params,
@@ -317,39 +396,79 @@ impl Actor {
                 let run = ClaudeAgentRun::new(default_name)
                     .schema_block(output_schema.clone())
                     .environment_block(environment.clone())
-                    .judge_profile(judge_profile.as_deref().cloned());
+                    .judge_profile(judge_profile.as_deref().cloned())
+                    .round_limits(limits)
+                    .progress(progress.clone());
                 match debug {
-                    Some(debug) => run.debug(debug).run(params, profile.as_ref(), input),
-                    None => run.run(params, profile.as_ref(), input),
+                    Some(debug) => run.debug(debug).run_round(params, profile.as_ref(), input),
+                    None => run.run_round(params, profile.as_ref(), input),
                 }
             }
-            Actor::TavilySearch { params } => {
-                SearchConfig::from_params(params, input, |name| std::env::var(name).ok())?.search()
-            }
-            Actor::WebSearch(options) => options.search(&|name| std::env::var(name).ok(), debug),
-            Actor::ForEach(action) => for_each(action, input, debug),
-            Actor::ReadFile { path } => read_file(path.as_deref(), input),
-            Actor::ListFiles { dir, pattern } => {
-                list_files::list_files(dir.as_deref(), pattern, input)
-            }
-            Actor::WriteFile { path } => write_file(path, input),
-            Actor::MockPlaceholder => Ok(input.to_string()),
-            Actor::MockFail => Err("mock failure".to_string()),
+            other => RoundResult::from_result(other.act_reported(input, debug, progress)),
         }
     }
+
+    /// The options of an agent action, or no options for another action.
+    pub fn agent_params(&self) -> &[String] {
+        match self {
+            Actor::AgentTool { params, .. } | Actor::ClaudeAgent { params, .. } => params,
+            _ => &[],
+        }
+    }
+
+    /// The `task=` of an agent action, or an empty text.
+    pub fn task(&self) -> &str {
+        self.agent_params()
+            .iter()
+            .find_map(|param| param.strip_prefix("task="))
+            .unwrap_or_default()
+    }
+}
+
+/// Runs `inner` in rounds with the loop `block` (see [`LongLoop::run`]).
+/// With `success:`, the judge uses `judge_profile`, with the API key from
+/// `env`.
+///
+/// Fails if the loop fails, or the API key of the judge is not set.
+pub fn run_looped(
+    inner: &Actor,
+    block: &LoopBlock,
+    judge_profile: Option<&ModelProfile>,
+    input: &str,
+    debug: Option<&mut dyn Write>,
+    progress: &ActionProgress,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    use crate::agent_loop_openai_compat::agent_options::read_api_key;
+    use crate::agent_loop_openai_compat::openai::OpenAiClient;
+
+    let mut long_loop = LongLoop::new(block.clone(), inner.task()).progress(progress.clone());
+    if block.success.is_some()
+        && let Some(judge) = judge_profile
+    {
+        let api_key =
+            read_api_key(judge, env).map_err(|error| format!("loop `{}`: {error}", block.name))?;
+        long_loop = long_loop.judge_client(
+            OpenAiClient::new(&judge.base_url, &judge.model, api_key).with_thinking(judge.thinking),
+        );
+    }
+    long_loop.run(input, debug, &mut |input, limits, debug| {
+        inner.act_round(input, debug, progress, limits)
+    })
 }
 
 /// Runs `action` once for each line of `input` that is not blank, with the
 /// line, without its newline, as the input. Returns the outputs in order,
 /// one after the other. An output that does not end with a newline gets
-/// one, so that the output of each line starts on a new line. `debug` goes
-/// to each run.
+/// one, so that the output of each line starts on a new line. `debug` and
+/// `progress` go to each run.
 ///
 /// Fails at the first run that fails, and says which line it was.
 fn for_each(
     action: &Actor,
     input: &str,
     mut debug: Option<&mut dyn Write>,
+    progress: &ActionProgress,
 ) -> Result<String, String> {
     let mut output = String::new();
     for (index, line) in input
@@ -358,7 +477,11 @@ fn for_each(
         .enumerate()
     {
         let item = action
-            .act_with(line, debug.as_mut().map(|out| &mut **out as &mut dyn Write))
+            .act_reported(
+                line,
+                debug.as_mut().map(|out| &mut **out as &mut dyn Write),
+                progress,
+            )
             .map_err(|err| format!("`foreach` failed at item {} (`{line}`): {err}", index + 1))?;
         output.push_str(&item);
         if !item.ends_with('\n') {

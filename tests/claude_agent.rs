@@ -259,6 +259,7 @@ fn profile() -> ModelProfile {
         token_budget: None,
         thinking: None,
         effort: Some("high".into()),
+        context_window: None,
     }
 }
 
@@ -1028,6 +1029,7 @@ impl ChatClient for MockJudge {
             content: Some(json!({"pass": pass, "reason": reason}).to_string()),
             tool_calls: vec![],
             tokens: Some(tokens),
+            prompt_tokens: None,
         })
     }
 }
@@ -1130,6 +1132,7 @@ fn the_judge_uses_the_profile_of_judge_model() {
         token_budget: None,
         thinking: Some(false),
         effort: None,
+        context_window: None,
     };
     // A profile without an API key makes a client, and a run with no call
     // that waits does not ask it.
@@ -1159,4 +1162,234 @@ fn the_judge_uses_the_profile_of_judge_model() {
         assert_eq!(error, format!("agent:claude-agent (claude): {expected}"));
         assert!(api.requests().is_empty());
     }
+}
+
+#[test]
+fn reports_the_session_turns_tokens_tools_and_checks() {
+    use atama::progress::{EVENTS_FILE, STATE_FILE};
+    use atama::{Progress, parse_job};
+
+    let dir = lock_path("progress-runs").parent().unwrap().join("runs");
+    let job = parse_job("# Job\n## Ask\n- actions:\n  - mock\n").unwrap();
+    let progress = Progress::start(&dir, &job, "job.md", 20).unwrap();
+    progress.pass_started(0);
+    progress.task_started(0, 1);
+    let action = progress.action(0, 0);
+    action.start();
+
+    let (command, _) = counting_check("progress-check", 2);
+    let api = MockApi::with_streams(vec![vec![
+        event(
+            json!({"type": "agent.custom_tool_use", "id": "t1", "name": "local_echo", "input": {"text": "hi"}}),
+        ),
+        event(
+            json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60, "output_tokens": 40}}),
+        ),
+        compacted("c1"),
+        message("m1", "First try."),
+        idle("i1", "end_turn"),
+        message("m2", "Second try."),
+        idle("i2", "end_turn"),
+    ]]);
+    let option = format!("success_check={command}");
+    let (tools, _) = echo();
+    let output = run_with(
+        "progress",
+        &api,
+        &["task=Work.", &option, "max_turns=3"],
+        "",
+        |run| run.with_tools(tools).progress(action),
+    )
+    .unwrap();
+    assert_eq!(output, "Second try.");
+
+    progress.flush();
+    let path = progress.dir().unwrap().join(STATE_FILE);
+    let state: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let agent = &state["tasks"][0]["actions"][0]["agent"];
+    assert_eq!(agent["agent"], "claude-agent");
+    assert_eq!(agent["profile"], "claude");
+    assert_eq!(agent["session"], "sesn_1");
+    assert_eq!(agent["turn"], 2);
+    assert_eq!(agent["max_turns"], 3);
+    assert_eq!(agent["tokens"], 100);
+    assert_eq!(agent["tool_calls"], 1);
+    assert_eq!(agent["last_tool"], "local_echo");
+    assert_eq!(agent["last_check"], "exit status: 1 / run 1");
+    assert_eq!(agent["compactions"], 1);
+    let events = fs::read_to_string(progress.dir().unwrap().join(EVENTS_FILE)).unwrap();
+    assert_eq!(events.matches("\"check_failed\"").count(), 1);
+    assert_eq!(events.matches("\"compacted\"").count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn compacted(id: &str) -> Item {
+    event(json!({"type": "agent.thread_context_compacted", "id": id}))
+}
+
+#[test]
+fn counts_the_compactions_of_the_server_up_to_max_compactions() {
+    let api = MockApi::with_streams(vec![vec![
+        compacted("c1"),
+        compacted("c2"),
+        message("m1", "done"),
+        idle("i1", "end_turn"),
+    ]]);
+    assert_eq!(
+        run("compact-ok", &api, &["task=Work.", "max_compactions=2"]).unwrap(),
+        "done"
+    );
+
+    let api = MockApi::with_streams(vec![vec![
+        compacted("c1"),
+        compacted("c2"),
+        compacted("c3"),
+    ]]);
+    let error = run("compact-max", &api, &["task=Work.", "max_compactions=2"]).unwrap_err();
+    assert!(
+        error.ends_with(
+            "the session `sesn_1` compacted its context 3 times, more than `max_compactions=2`"
+        ),
+        "{error}"
+    );
+    assert_eq!(api.sent().last().unwrap()["type"], "user.interrupt");
+}
+
+#[test]
+fn handoff_and_stop_end_the_run_at_the_first_compaction() {
+    for answer in ["handoff", "stop"] {
+        let api = MockApi::with_streams(vec![vec![compacted("c1"), message("m1", "late")]]);
+        let option = format!("on_context_full={answer}");
+        let error = run(&format!("compact-{answer}"), &api, &["task=Work.", &option]).unwrap_err();
+        assert!(
+            error.ends_with(&format!(
+                "the session `sesn_1` compacted its context, and `on_context_full={answer}` \
+                 ends the run"
+            )),
+            "{error}"
+        );
+        assert_eq!(api.sent().last().unwrap()["type"], "user.interrupt");
+    }
+}
+
+/// Runs an action as one round of a long loop with `limits`, with the mock
+/// API, the local tool `echo` and a fast poll.
+fn run_round(
+    name: &str,
+    api: &MockApi,
+    options: &[&str],
+    limits: atama::long_loop::RoundLimits,
+) -> atama::long_loop::RoundResult {
+    let (tools, _) = echo();
+    ClaudeAgentRun::new("atama-job-task-1")
+        .api(api.clone())
+        .lock_path(lock_path(name))
+        .poll_interval(Duration::from_millis(5))
+        .with_tools(tools)
+        .round_limits(limits)
+        .run_round_with_env(&params(options), Some(&profile()), "", &env)
+}
+
+fn in_loop() -> atama::long_loop::RoundLimits {
+    atama::long_loop::RoundLimits {
+        in_loop: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn in_a_loop_a_compaction_ends_the_round_with_the_last_message() {
+    use atama::long_loop::RoundOutcome;
+
+    let api = MockApi::with_streams(vec![vec![
+        message("m1", "I fixed two tests."),
+        event(
+            json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 30, "list_cost": {"amount": "12"}}}),
+        ),
+        compacted("c1"),
+    ]]);
+    let round = run_round("round-compact", &api, &["task=Work."], in_loop());
+    let RoundOutcome::Handoff { summary, error } = round.outcome else {
+        panic!("not a handoff: {round:?}");
+    };
+    assert_eq!(summary, "I fixed two tests.");
+    assert!(
+        error.contains("`on_context_full=handoff` ends the run"),
+        "{error}"
+    );
+    assert_eq!(round.tokens, 30);
+    assert_eq!(round.cost_cents, Some(12));
+    assert_eq!(api.sent().last().unwrap()["type"], "user.interrupt");
+
+    // With `compact`, the round ends after `max_compactions=`.
+    let api = MockApi::with_streams(vec![vec![compacted("c1"), compacted("c2")]]);
+    let options = ["task=Work.", "on_context_full=compact", "max_compactions=1"];
+    let round = run_round("round-compact-max", &api, &options, in_loop());
+    let RoundOutcome::Handoff { summary, .. } = round.outcome else {
+        panic!("not a handoff: {round:?}");
+    };
+    assert!(
+        summary.contains("before the agent wrote a message"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn in_a_loop_a_failed_round_hands_off_its_last_message() {
+    use atama::long_loop::{RoundLimits, RoundOutcome};
+
+    let script = || {
+        vec![vec![
+            message("m1", "Half done."),
+            idle("i1", "retries_exhausted"),
+        ]]
+    };
+    let api = MockApi::with_streams(script());
+    let round = run_round("round-failed", &api, &["task=Work."], in_loop());
+    assert!(
+        matches!(round.outcome, RoundOutcome::Handoff { ref summary, .. } if summary == "Half done.")
+    );
+
+    let limits = RoundLimits {
+        handoff: atama::loop_block::HandoffMode::Reply,
+        ..in_loop()
+    };
+    let api = MockApi::with_streams(script());
+    let round = run_round("round-failed-reply", &api, &["task=Work."], limits);
+    assert!(
+        matches!(round.outcome, RoundOutcome::Failed(_)),
+        "{round:?}"
+    );
+}
+
+#[test]
+fn the_limits_of_the_loop_cap_the_round() {
+    use atama::long_loop::{RoundLimits, RoundOutcome};
+
+    let api = MockApi::with_streams(vec![vec![
+        event(json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60}})),
+        idle("i1", "end_turn"),
+    ]]);
+    let limits = RoundLimits {
+        token_budget: Some(50),
+        max_cost_cents: Some(120),
+        max_time: Some(Duration::from_secs(5)),
+        ..in_loop()
+    };
+    let round = run_round("round-caps", &api, &["task=x", "max_cost_usd=3"], limits);
+    let RoundOutcome::Failed(error) = round.outcome else {
+        panic!("{round:?}");
+    };
+    assert!(
+        error.contains("used 60 tokens, more than its budget of 50"),
+        "{error}"
+    );
+    assert_eq!(
+        api.request("create_session")["budget"],
+        json!({"type": "limit", "max_list_cost": {"amount": "120", "currency": "USD"}})
+    );
+
+    let api = MockApi::default();
+    let round = run_round("round-fatal", &api, &["task=x", "foo=1"], in_loop());
+    assert!(matches!(round.outcome, RoundOutcome::Fatal(_)), "{round:?}");
 }

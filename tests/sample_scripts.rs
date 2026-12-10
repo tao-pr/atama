@@ -392,3 +392,341 @@ fn check_gguf_md_passes_only_if_each_name_is_in_the_file() {
     assert_eq!(check(), (Some(0), String::new()));
     fs::remove_dir_all(dir).unwrap();
 }
+
+const SLOW_STEP_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/slow_step.sh");
+
+const FAIL_ONCE_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/fail_once.sh");
+
+/// Runs the slow step script with `args`, `input` on stdin, and
+/// `SLOW_STEP_SECONDS` set to `seconds`, or not set.
+fn slow_step(args: &[&str], input: &str, seconds: Option<&str>) -> Output {
+    let mut command = Command::new(SLOW_STEP_SCRIPT);
+    command
+        .args(args)
+        .env_remove("SLOW_STEP_SECONDS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(seconds) = seconds {
+        command.env("SLOW_STEP_SECONDS", seconds);
+    }
+    let mut child = command.spawn().expect("cannot start the script");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn slow_step_prints_a_start_and_a_done_line() {
+    let output = slow_step(&["0", "download"], "", None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "download: started\ndownload: done after 0s\n"
+    );
+}
+
+#[test]
+fn slow_step_reads_the_label_from_stdin() {
+    let output = slow_step(&["0", "-"], "alpha\nbeta\n", None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "alpha: started\nalpha: done after 0s\n"
+    );
+}
+
+#[test]
+fn slow_step_seconds_replaces_the_wait() {
+    let start = std::time::Instant::now();
+    let output = slow_step(&["30", "test"], "", Some("0"));
+    assert!(output.status.success(), "{output:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("done after 0s\n"));
+}
+
+#[test]
+fn slow_step_fails_on_bad_arguments() {
+    let output = slow_step(&["soon", "test"], "", None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must be a whole number"));
+    let output = slow_step(&[], "", None);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn fail_once_fails_at_the_first_run_only() {
+    let dir = temp_dir("fail-once");
+    let marker = dir.join("sub/upload.marker");
+    let first = run(FAIL_ONCE_SCRIPT, &[marker.as_os_str()], "");
+    assert_eq!(first.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&first.stderr).contains("failed on purpose"));
+    assert!(marker.exists());
+    let second = run(FAIL_ONCE_SCRIPT, &[marker.as_os_str()], "");
+    assert!(second.status.success(), "{second:?}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const CHECK_TOOLKIT_SCRIPT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/check_toolkit.py");
+
+const COMPARE_LOOPS_SCRIPT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/compare_loops.sh");
+
+/// A module that passes every case of `check_toolkit.py`.
+const TOOLKIT_REFERENCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/toolkit_reference.py"
+);
+
+/// Whether `python3` is installed. The checker of the loops sample needs it.
+fn has_python3() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn check_toolkit(module: &Path) -> Output {
+    run(CHECK_TOOLKIT_SCRIPT, &[module.as_os_str()], "")
+}
+
+/// The reference module, with `slugify` that keeps its hyphens at the ends
+/// and `wrap` that returns its text: 8 of the 30 cases fail.
+fn broken_toolkit(dir: &Path) -> PathBuf {
+    let text = fs::read_to_string(TOOLKIT_REFERENCE)
+        .unwrap()
+        .replace(".strip(\"-\")", "")
+        + "def wrap(t, w): return t\n";
+    let path = dir.join("broken.py");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn check_toolkit_passes_the_reference_module() {
+    if !has_python3() {
+        return;
+    }
+    let output = check_toolkit(Path::new(TOOLKIT_REFERENCE));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "passed 30 of 30\n");
+}
+
+#[test]
+fn check_toolkit_prints_the_first_failures() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("check-toolkit");
+    fs::create_dir_all(&dir).unwrap();
+    let output = check_toolkit(&broken_toolkit(&dir));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "passed 22 of 30");
+    assert_eq!(
+        lines[1],
+        "FAIL slugify('Hello, World!') returned 'hello-world-', expected 'hello-world'"
+    );
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert_eq!(lines[4], "... and 5 more");
+
+    // Two runs print the same text, so that the long loop sees a stall.
+    assert_eq!(check_toolkit(&broken_toolkit(&dir)).stdout, output.stdout);
+
+    let missing = check_toolkit(&dir.join("missing.py"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("does not exist"));
+
+    fs::write(dir.join("bad.py"), "def (\n").unwrap();
+    let bad = check_toolkit(&dir.join("bad.py"));
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad.stdout).contains("does not load: SyntaxError"));
+
+    fs::write(dir.join("empty.py"), "").unwrap();
+    let empty = String::from_utf8_lossy(&check_toolkit(&dir.join("empty.py")).stdout).to_string();
+    assert!(empty.contains("passed 0 of 30"), "{empty}");
+    assert!(empty.contains("FAIL to_roman is not defined"), "{empty}");
+
+    let usage = run(CHECK_TOOLKIT_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn compare_loops_prints_both_scores_and_the_diff() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("compare-loops");
+    fs::create_dir_all(&dir).unwrap();
+    let broken = broken_toolkit(&dir);
+    let reference = Path::new(TOOLKIT_REFERENCE);
+    let checker = Path::new(CHECK_TOOLKIT_SCRIPT);
+    let output = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[
+            checker.as_os_str(),
+            broken.as_os_str(),
+            reference.as_os_str(),
+        ],
+        "",
+    );
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for part in [
+        "== normal loop:",
+        "passed 22 of 30",
+        "== long loop:",
+        "passed 30 of 30",
+        "== diff -u",
+        "-def wrap(t, w): return t",
+    ] {
+        assert!(stdout.contains(part), "{part}: {stdout}");
+    }
+
+    let same = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[
+            checker.as_os_str(),
+            reference.as_os_str(),
+            reference.as_os_str(),
+        ],
+        "",
+    );
+    assert!(String::from_utf8_lossy(&same.stdout).contains("The two files are the same."));
+
+    // A missing module is a result, not an error.
+    let missing = dir.join("missing.py");
+    let output = run(
+        COMPARE_LOOPS_SCRIPT,
+        &[
+            checker.as_os_str(),
+            missing.as_os_str(),
+            reference.as_os_str(),
+        ],
+        "",
+    );
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("no file"), "{stdout}");
+    assert!(stdout.contains("there is no diff"), "{stdout}");
+
+    let usage = run(COMPARE_LOOPS_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+const CHECK_SPHERES_SCRIPT: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/jobs/scripts/check_spheres_html.py"
+);
+
+/// An HTML file that passes every check of `check_spheres_html.py`.
+const SPHERES_REFERENCE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/spheres_reference.html"
+);
+
+fn check_spheres(file: &Path) -> Output {
+    run(CHECK_SPHERES_SCRIPT, &[file.as_os_str()], "")
+}
+
+/// The reference file with an external script, an image and no
+/// `Math.random`: 5 of the 20 checks fail.
+fn broken_spheres(dir: &Path) -> PathBuf {
+    let text = fs::read_to_string(SPHERES_REFERENCE)
+        .unwrap()
+        .replace(
+            "<body>",
+            "<body><script src=\"https://cdn.example/three.js\"></script><img src=\"a.png\">",
+        )
+        .replace("Math.random", "Math.rand");
+    let path = dir.join("broken.html");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn check_spheres_passes_the_reference_file() {
+    if !has_python3() {
+        return;
+    }
+    let output = check_spheres(Path::new(SPHERES_REFERENCE));
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "passed 20 of 20\n");
+}
+
+#[test]
+fn check_spheres_prints_the_first_failures() {
+    if !has_python3() {
+        return;
+    }
+    let dir = temp_dir("check-spheres");
+    fs::create_dir_all(&dir).unwrap();
+    let output = check_spheres(&broken_spheres(&dir));
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines[0], "passed 15 of 20");
+    assert_eq!(lines[1], "FAIL a <script> loads an external file with src=");
+    assert_eq!(lines.len(), 5, "{stdout}");
+    assert_eq!(lines[4], "... and 2 more");
+
+    // Two runs print the same text, so that the long loop sees a stall.
+    assert_eq!(check_spheres(&broken_spheres(&dir)).stdout, output.stdout);
+
+    // An inline SVG namespace is a URL, but it loads nothing.
+    let svg = fs::read_to_string(SPHERES_REFERENCE).unwrap().replace(
+        "<canvas id=\"scene\"></canvas>",
+        "<canvas id=\"scene\"></canvas><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>",
+    );
+    fs::write(dir.join("svg.html"), svg).unwrap();
+    let output = check_spheres(&dir.join("svg.html"));
+    assert!(output.status.success(), "{output:?}");
+
+    let missing = check_spheres(&dir.join("missing.html"));
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stdout).contains("does not exist"));
+
+    fs::write(dir.join("empty.html"), "").unwrap();
+    let empty = String::from_utf8_lossy(&check_spheres(&dir.join("empty.html")).stdout).to_string();
+    assert!(
+        empty.contains("FAIL the file is not an HTML document"),
+        "{empty}"
+    );
+
+    let usage = run(CHECK_SPHERES_SCRIPT, &[], "");
+    assert_eq!(usage.status.code(), Some(2));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_spheres_finds_a_syntax_error_with_node() {
+    let has_node = Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !has_python3() || !has_node {
+        return;
+    }
+    let dir = temp_dir("check-spheres-syntax");
+    fs::create_dir_all(&dir).unwrap();
+    let text = fs::read_to_string(SPHERES_REFERENCE)
+        .unwrap()
+        .replace("const AXIS_LENGTH = 200;", "const AXIS_LENGTH = ;");
+    fs::write(dir.join("syntax.html"), text).unwrap();
+    let output = check_spheres(&dir.join("syntax.html"));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("passed 19 of 20\n"), "{stdout}");
+    assert!(
+        stdout.contains("FAIL inline script 1 has invalid syntax: SyntaxError"),
+        "{stdout}"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}

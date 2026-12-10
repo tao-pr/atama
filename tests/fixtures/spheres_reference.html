@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Rotating axes with random spheres</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10131a; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<script>
+  // A rotating 3D space with the x, y and z axes, and random spheres.
+  const canvas = document.getElementById("scene");
+  const context = canvas.getContext("2d");
+  const AXIS_LENGTH = 200;
+  const axes = [
+    { name: "x", end: [AXIS_LENGTH, 0, 0], color: "#ff5555" },
+    { name: "y", end: [0, AXIS_LENGTH, 0], color: "#55ff55" },
+    { name: "z", end: [0, 0, AXIS_LENGTH], color: "#5599ff" },
+  ];
+  const spheres = Array.from({ length: 24 }, () => ({
+    center: [0, 1, 2].map(() => (Math.random() * 2 - 1) * AXIS_LENGTH),
+    radius: 6 + Math.random() * 18,
+    color: `hsl(${Math.floor(Math.random() * 360)}, 80%, 60%)`,
+  }));
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+
+  // Rotates a point around the y axis, then around the x axis, and
+  // projects it with a perspective.
+  function project([x, y, z], angle) {
+    const cosY = Math.cos(angle), sinY = Math.sin(angle);
+    const x1 = x * cosY + z * sinY;
+    const z1 = -x * sinY + z * cosY;
+    const tilt = 0.5;
+    const y2 = y * Math.cos(tilt) - z1 * Math.sin(tilt);
+    const z2 = y * Math.sin(tilt) + z1 * Math.cos(tilt);
+    const scale = 600 / (600 + z2);
+    return {
+      x: canvas.width / 2 + x1 * scale,
+      y: canvas.height / 2 - y2 * scale,
+      depth: z2,
+      scale,
+    };
+  }
+
+  function drawSphere(sphere, angle) {
+    const p = project(sphere.center, angle);
+    const r = sphere.radius * p.scale;
+    const shade = context.createRadialGradient(p.x - r / 3, p.y - r / 3, r / 8, p.x, p.y, r);
+    shade.addColorStop(0, "#ffffff");
+    shade.addColorStop(0.3, sphere.color);
+    shade.addColorStop(1, "rgba(0, 0, 0, 0.9)");
+    context.fillStyle = shade;
+    context.beginPath();
+    context.arc(p.x, p.y, r, 0, Math.PI * 2);
+    context.fill();
+  }
+
+  function frame(time) {
+    const angle = time / 3000;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const origin = project([0, 0, 0], angle);
+    for (const axis of axes) {
+      const end = project(axis.end, angle);
+      context.strokeStyle = axis.color;
+      context.lineWidth = 2;
+      context.beginPath();
+      context.moveTo(origin.x, origin.y);
+      context.lineTo(end.x, end.y);
+      context.stroke();
+      context.fillStyle = axis.color;
+      context.font = "16px sans-serif";
+      context.fillText(axis.name.toUpperCase(), end.x + 6, end.y);
+    }
+    // Draw the far spheres first.
+    const sorted = [...spheres].sort(
+      (a, b) => project(b.center, angle).depth - project(a.center, angle).depth
+    );
+    for (const sphere of sorted) {
+      drawSphere(sphere, angle);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("resize", resize);
+  resize();
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>

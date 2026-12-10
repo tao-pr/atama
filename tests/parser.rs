@@ -249,6 +249,7 @@ fn reads_model_profiles_from_the_config_block() {
                 token_budget: None,
                 thinking: None,
                 effort: None,
+                context_window: None,
             },
             ModelProfile {
                 name: "cloud".into(),
@@ -258,6 +259,7 @@ fn reads_model_profiles_from_the_config_block() {
                 token_budget: None,
                 thinking: None,
                 effort: None,
+                context_window: None,
             },
         ]
     );
@@ -343,7 +345,7 @@ fn rejects_invalid_model_profiles() {
             job("```config\np: key=k\n```\n", "mock"),
             2,
             "unknown setting `key` in profile `p`, expected `model=`, `base_url=`, `api_key=`, \
-             `token_budget=`, `thinking=` or `effort=`",
+             `token_budget=`, `thinking=`, `effort=` or `context_window=`",
         ),
         (
             job(
@@ -588,27 +590,6 @@ fn auto_model_research_job_writes_the_models_of_each_provider_to_a_file() {
         )),
         "{:?}",
         job.tasks[6].actions
-    );
-}
-
-#[test]
-fn sample_foreach_job_lists_items_and_runs_one_action_for_each() {
-    let job = parse_job(include_str!("../jobs/sample_foreach.md")).expect("job should parse");
-    let actions: Vec<String> = job
-        .tasks
-        .iter()
-        .flat_map(|task| &task.actions)
-        .map(|actor| actor.to_string())
-        .collect();
-    assert_eq!(
-        actions,
-        [
-            "bash rm -rf ./output/foreach",
-            "bash mkdir -p ./output/foreach",
-            "bash printf %s\\n apple banana cherry",
-            "foreach bash awk {print\"[item:\",$0\"]\",\"has\",length($0),\"characters\"}",
-            "write_file ./output/foreach/concat.txt",
-        ]
     );
 }
 
@@ -1040,6 +1021,7 @@ fn sample_agents_job_searches_and_then_summarizes() {
             token_budget: None,
             thinking: None,
             effort: None,
+            context_window: None,
         })
     );
     let no_env = |_: &str| None;
@@ -1840,7 +1822,7 @@ fn rejects_invalid_budget_blocks_and_agent_options() {
             schema_job("", "foreach agent:coder model=p max_step=3"),
             7,
             "unknown option `max_step`, expected `model=`, `max_steps=`, `token_budget=`, \
-             `max_context=`, `task=`, `thinking=`, `output_schema=`, `expertise=`, `max_output=`, \
+             `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, `expertise=`, `max_output=`, \
              `max_iterations=`, `max_time=`, `success_check=`, `guardrails=`, `success=`, \
              `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, \
              `autonomy=`, `on_ask=`",
@@ -1887,6 +1869,7 @@ fn gives_the_profile_that_judge_model_names_to_the_agent() {
         token_budget: None,
         thinking: None,
         effort: None,
+        context_window: None,
     };
     let job = parse_job(&judge_job(
         "",
@@ -2160,4 +2143,33 @@ fn rejects_invalid_skip_if_fields() {
             "{fields:?} gave {error}, expected {message:?}"
         );
     }
+}
+
+#[test]
+fn reads_the_context_window_of_a_profile() {
+    let window = |line: &str| {
+        line.parse::<ModelProfile>()
+            .map(|profile| profile.context_window)
+    };
+    assert_eq!(window("p: model=m, base_url=http://x.test"), Ok(None));
+    assert_eq!(
+        window("p: model=m, base_url=http://x.test, context_window=32_768"),
+        Ok(Some(32_768))
+    );
+    assert_eq!(
+        window("p: model=m, base_url=http://x.test, context_window=0"),
+        Err("`context_window=0` is not a positive number in profile `p`".to_string())
+    );
+}
+
+#[test]
+fn a_budget_block_sets_the_context_policy() {
+    let job = "```config\nlocal: model=m, base_url=http://x.test, context_window=8000\n```\n\
+               ```budget:long\non_context_full: stop\ncontext_threshold: 70%\n\
+               max_compactions: 2\n```\n# Job\n## A\n- actions:\n  - agent:autonomous\n    \
+               - model=local\n    - budget=long\n    - success_check=true\n";
+    assert!(parse_job(job).is_ok(), "{:?}", parse_job(job));
+    let bad = job.replace("on_context_full: stop", "on_context_full: drop");
+    let error = parse_job(&bad).unwrap_err();
+    assert!(error.message.contains("`on_context_full=drop`"), "{error}");
 }

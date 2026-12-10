@@ -33,10 +33,13 @@ use crate::agent_loop_openai_compat::tools::{
 use crate::schema::{MAX_NAME_CHARS, is_name};
 
 /// The options of an action that a budget block can set, besides `tools`.
-pub const BLOCK_KEYS: [&str; 13] = [
+pub const BLOCK_KEYS: [&str; 16] = [
     "max_steps",
     "token_budget",
     "max_context",
+    "context_threshold",
+    "on_context_full",
+    "max_compactions",
     "thinking",
     "max_iterations",
     "max_time",

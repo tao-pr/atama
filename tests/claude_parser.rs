@@ -502,3 +502,23 @@ fn sample_approval_job_asks_before_each_change_of_the_search_results() {
         "bash python3 ./jobs/scripts/check_search_json.py trimmed ./output/approval/search.json"
     );
 }
+
+#[test]
+fn warns_when_a_claude_agent_gets_context_options_that_it_ignores() {
+    let text = "```config\nc: model=claude-opus-5-5, base_url=https://api.anthropic.com/v1, \
+                api_key=K, context_window=200_000\n```\n# Job\n## A\n- actions:\n  \
+                - agent:claude-agent\n    - model=c\n    - context_threshold=90%\n";
+    let (_, warnings) = parse_job_with_warnings(text).unwrap();
+    let messages: Vec<&str> = warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "model profile `c` sets `context_window=200000`, but `agent:claude-agent` ignores \
+             it, because the server compacts the context",
+            "`agent:claude-agent` ignores `context_threshold=`, because the server decides \
+             when it compacts the context",
+        ]
+    );
+    let bad = text.replace("90%", "200%");
+    assert!(parse_job(&bad).is_err());
+}

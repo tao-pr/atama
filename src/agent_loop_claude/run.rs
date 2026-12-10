@@ -32,9 +32,12 @@ use crate::agent_loop_openai_compat::agent_options::{
     format_duration, named_profile, read_api_key,
 };
 use crate::agent_loop_openai_compat::checks::CommandCheck;
+use crate::agent_loop_openai_compat::context::OnContextFull;
 use crate::agent_loop_openai_compat::judge::JudgeApprover;
 use crate::agent_loop_openai_compat::openai::OpenAiClient;
+use crate::long_loop::{RoundLimits, RoundOutcome, RoundResult};
 use crate::profile::ModelProfile;
+use crate::progress::ActionProgress;
 use crate::protect::Protect;
 use crate::schema::{self, OutputSchema};
 use crate::tools::{Approver, DenyApprover, PromptApprover};
@@ -83,6 +86,18 @@ pub struct ClaudeAgentRun<'a> {
     /// `agent:claude-agent (<profile>)`, for the errors and the debug
     /// output.
     label: String,
+    /// Gets the progress of the run, for `atama status`.
+    progress: ActionProgress,
+    /// The limits of a long loop on the run.
+    limits: RoundLimits,
+    /// The text of the last `agent.message` of the run.
+    last_message: Option<String>,
+    /// The handoff of a run that ends at a compaction of the server.
+    handoff: Option<String>,
+    /// The tokens of the session and of the judge.
+    used_tokens: u64,
+    /// The cost of the session in cents, from the last `session.usage`.
+    cost_cents: Option<u64>,
 }
 
 impl<'a> ClaudeAgentRun<'a> {
@@ -103,7 +118,32 @@ impl<'a> ClaudeAgentRun<'a> {
             judge_client: None,
             judge_tokens: Rc::new(Cell::new(0)),
             label: CLAUDE_AGENT.to_string(),
+            progress: ActionProgress::disabled(),
+            limits: RoundLimits::default(),
+            last_message: None,
+            handoff: None,
+            used_tokens: 0,
+            cost_cents: None,
         }
+    }
+
+    /// Runs the action as one round of a long loop with `limits` (see
+    /// [`crate::long_loop`]). The time, the tokens and the cost that the
+    /// loop has left limit the run. A compaction of the server ends the run
+    /// with a handoff, unless the action sets `on_context_full=`, and so
+    /// does the compaction after `max_compactions=`. The handoff is the
+    /// last message of the agent.
+    pub fn round_limits(mut self, limits: RoundLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Reports the session, the turns, the tokens, the tool calls and the
+    /// check failures of the run to `progress` (see
+    /// [`crate::progress::AgentState`]).
+    pub fn progress(mut self, progress: ActionProgress) -> Self {
+        self.progress = progress;
+        self
     }
 
     /// Uses `api` instead of an [`HttpAgentsApi`] for the profile.
@@ -177,45 +217,92 @@ impl<'a> ClaudeAgentRun<'a> {
     }
 
     /// Runs the action with the options `params`, the model profile
-    /// `profile` and the input `input`. It reads the environment of the
-    /// process.
-    pub fn run(
+    /// `profile` and the input `input`, and returns how the round ended, for
+    /// a long loop and for an action without a loop. It reads the
+    /// environment of the process.
+    pub fn run_round(
         self,
         params: &[String],
         profile: Option<&ModelProfile>,
         input: &str,
-    ) -> Result<String, String> {
-        self.run_with_env(params, profile, input, &|name| std::env::var(name).ok())
+    ) -> RoundResult {
+        self.run_round_with_env(params, profile, input, &|name| std::env::var(name).ok())
     }
 
-    /// Runs the action as [`ClaudeAgentRun::run`] does, with the
-    /// environment `env`. Tests use it.
+    /// Runs the action as [`ClaudeAgentRun::run_round`] does, with the
+    /// environment `env`, and returns the output or the error. Tests use it.
     pub fn run_with_env(
-        mut self,
+        self,
         params: &[String],
         profile: Option<&ModelProfile>,
         input: &str,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<String, String> {
+        self.run_round_with_env(params, profile, input, env)
+            .into_result()
+    }
+
+    /// Runs the round as [`ClaudeAgentRun::run_round`] does, with the
+    /// environment `env`. An invalid configuration is
+    /// [`RoundOutcome::Fatal`].
+    pub fn run_round_with_env(
+        mut self,
+        params: &[String],
+        profile: Option<&ModelProfile>,
+        input: &str,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> RoundResult {
         if let Some(profile) = profile {
             self.label = format!("{CLAUDE_AGENT} ({})", profile.name);
         }
         let label = self.label.clone();
         let start = (self.clock)();
-        let result = ClaudeAgentConfig::from_params(
+        let configured = ClaudeAgentConfig::from_params(
             params,
             profile,
             self.environment_block.as_ref(),
             &self.default_name,
             env,
         )
-        .and_then(|config| {
+        .and_then(|mut config| {
             if config.on_ask == OnAsk::Judge && self.judge_client.is_none() {
                 self.judge_client = Some(self.make_judge_client(&config, env)?);
             }
-            self.run_with(&config, input, start)
+            let limits = self.limits;
+            if let Some(max) = limits.max_time {
+                config.max_time = config.max_time.min(max);
+            }
+            config.token_budget = RoundLimits::cap(config.token_budget, limits.token_budget);
+            config.max_cost_cents = RoundLimits::cap(config.max_cost_cents, limits.max_cost_cents);
+            if limits.in_loop && !params.iter().any(|p| p.starts_with("on_context_full=")) {
+                config.on_context_full = OnContextFull::Handoff;
+            }
+            Ok(config)
         });
-        result.map_err(|error| format!("{label}: {error}"))
+        let outcome = match configured {
+            Err(error) => RoundOutcome::Fatal(format!("{label}: {error}")),
+            Ok(config) => match self.run_with(&config, input, start) {
+                Ok(output) => RoundOutcome::Done(output),
+                Err(error) => {
+                    let error = format!("{label}: {error}");
+                    let summary = self.handoff.take().or_else(|| {
+                        self.limits
+                            .wants_summary()
+                            .then(|| self.last_message.take())
+                            .flatten()
+                    });
+                    match summary {
+                        Some(summary) => RoundOutcome::Handoff { summary, error },
+                        None => RoundOutcome::Failed(error),
+                    }
+                }
+            },
+        };
+        RoundResult {
+            outcome,
+            tokens: self.used_tokens + self.judge_tokens.get(),
+            cost_cents: self.cost_cents,
+        }
     }
 
     fn run_with(
@@ -281,6 +368,15 @@ impl<'a> ClaudeAgentRun<'a> {
         };
         let api = api.as_mut();
         let session = self.start_session(api, config)?;
+        self.progress.agent(|agent| {
+            agent.agent = "claude-agent".to_string();
+            agent.profile = Some(config.profile.clone());
+            agent.turn = Some(1);
+            agent.max_turns = Some(config.max_turns);
+            agent.token_budget = config.token_budget;
+            agent.time_limit_s = Some(config.max_time.as_secs());
+            agent.session = Some(session.clone());
+        });
         // The stream must be open before the first message, because it
         // gives only the events after it opens.
         let receiver = open_stream_for(api, &session)?;
@@ -292,6 +388,7 @@ impl<'a> ClaudeAgentRun<'a> {
             last_error: None,
             tokens: 0,
             turns: 1,
+            compactions: 0,
             reconnects: 0,
         };
         api.send_events(&run.id, &[user_message(&message)])?;
@@ -328,8 +425,19 @@ impl<'a> ClaudeAgentRun<'a> {
                     format_duration(config.max_time),
                     describe(&event)
                 ));
+                if let SessionEvent::AgentToolUse { name, .. }
+                | SessionEvent::CustomToolUse { name, .. } = &event
+                {
+                    self.progress.agent(|agent| {
+                        agent.tool_calls += 1;
+                        agent.last_tool = Some(name.clone());
+                    });
+                }
                 match event {
-                    SessionEvent::AgentMessage { text, .. } => run.last_reply = Some(text),
+                    SessionEvent::AgentMessage { text, .. } => {
+                        self.last_message = Some(text.clone());
+                        run.last_reply = Some(text);
+                    }
                     SessionEvent::CustomToolUse { id, name, input } => {
                         let (content, is_error) = match tools.call(&name, &input) {
                             Ok(result) => (result, false),
@@ -383,9 +491,44 @@ impl<'a> ClaudeAgentRun<'a> {
                     }
                     SessionEvent::Usage { usage, .. } => {
                         run.tokens = usage.total_tokens();
+                        self.used_tokens = run.tokens;
+                        if usage.list_cost_cents.is_some() {
+                            self.cost_cents = usage.list_cost_cents;
+                        }
+                        let tokens = run.tokens + self.judge_tokens.get();
+                        self.progress.agent(|agent| agent.tokens = tokens);
                         self.check_tokens(api, &run, config)?;
                     }
                     SessionEvent::Error { message, .. } => run.last_error = Some(message),
+                    SessionEvent::ContextCompacted { .. } => {
+                        run.compactions += 1;
+                        let compactions = run.compactions;
+                        self.progress.agent_event(
+                            "compacted",
+                            json!({"compactions": compactions}),
+                            |agent| agent.compactions = compactions,
+                        );
+                        let ends = match config.on_context_full {
+                            OnContextFull::Compact => compactions > config.max_compactions,
+                            OnContextFull::Handoff | OnContextFull::Stop => true,
+                        };
+                        if ends {
+                            interrupt(api, &run.id);
+                            // In a long loop, the end of the compactions starts
+                            // a new round.
+                            let hands_off = config.on_context_full == OnContextFull::Handoff
+                                || (self.limits.in_loop
+                                    && config.on_context_full == OnContextFull::Compact);
+                            if hands_off {
+                                self.handoff = Some(self.last_message.clone().unwrap_or_else(|| {
+                                    "The session compacted its context before the agent wrote a \
+                                     message."
+                                        .to_string()
+                                }));
+                            }
+                            return Err(compaction_error(&run.id, compactions, config));
+                        }
+                    }
                     SessionEvent::StatusIdle { stop, .. } => match stop {
                         IdleStop::RequiresAction { .. } => {}
                         IdleStop::EndTurn => {
@@ -400,6 +543,11 @@ impl<'a> ClaudeAgentRun<'a> {
                                 Ok(output) => return Ok(output),
                                 Err(retry) => retry,
                             };
+                            self.progress.agent_event(
+                                "check_failed",
+                                json!({"check": retry.failure, "error": retry.error}),
+                                |agent| agent.set_last_check(&retry.error),
+                            );
                             if run.turns >= config.max_turns {
                                 return Err(format!(
                                     "{} after {} turns: {}",
@@ -409,6 +557,8 @@ impl<'a> ClaudeAgentRun<'a> {
                             message = retry.message;
                             api.send_events(&run.id, &[user_message(&message)])?;
                             run.turns += 1;
+                            let turn = run.turns;
+                            self.progress.agent(|agent| agent.turn = Some(turn));
                         }
                         IdleStop::RetriesExhausted => {
                             return Err(run.failure("failed after its retries"));
@@ -608,6 +758,8 @@ struct Session {
     tokens: u64,
     /// The `user.message` events that the run sent.
     turns: u32,
+    /// The `agent.thread_context_compacted` events.
+    compactions: u32,
     reconnects: u32,
 }
 
@@ -705,6 +857,22 @@ fn first_message(
 }
 
 /// One line about `event`, for the debug output.
+/// The error of a run that the compaction number `compactions` of the
+/// server ends, with the `on_context_full=` of `config`.
+fn compaction_error(session: &str, compactions: u32, config: &ClaudeAgentConfig) -> String {
+    match config.on_context_full {
+        OnContextFull::Compact => format!(
+            "the session `{session}` compacted its context {compactions} times, more than \
+             `max_compactions={}`",
+            config.max_compactions
+        ),
+        on_full => format!(
+            "the session `{session}` compacted its context, and `on_context_full={on_full}` \
+             ends the run"
+        ),
+    }
+}
+
 fn describe(event: &SessionEvent) -> String {
     match event {
         SessionEvent::AgentMessage { text, .. } => format!("agent.message: {text}"),
@@ -727,6 +895,7 @@ fn describe(event: &SessionEvent) -> String {
         SessionEvent::StatusIdle { stop, .. } => format!("session.status_idle ({stop:?})"),
         SessionEvent::StatusRescheduled { .. } => "session.status_rescheduled".to_string(),
         SessionEvent::StatusTerminated { .. } => "session.status_terminated".to_string(),
+        SessionEvent::ContextCompacted { .. } => "agent.thread_context_compacted".to_string(),
         SessionEvent::Usage { usage, .. } => format!(
             "session.usage: {} tokens{}",
             usage.total_tokens(),

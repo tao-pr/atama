@@ -296,3 +296,173 @@ fn fails_if_the_summary_request_fails_or_has_no_token_count() {
         .unwrap_err();
     assert!(err.contains("did not send `usage.total_tokens`"), "{err}");
 }
+
+use atama::agent_loop_openai_compat::context::{
+    ContextPolicy, DEFAULT_CONTEXT_THRESHOLD, DEFAULT_MAX_COMPACTIONS, OnContextFull,
+    estimate_next, parse_threshold,
+};
+
+#[test]
+fn the_limit_is_the_threshold_of_the_window_or_max_context_the_lower() {
+    let policy = ContextPolicy::default();
+    assert_eq!(policy.threshold, DEFAULT_CONTEXT_THRESHOLD);
+    assert_eq!(policy.max_compactions, DEFAULT_MAX_COMPACTIONS);
+    assert_eq!(policy.on_full, OnContextFull::Compact);
+    assert_eq!(policy.limit(), None);
+    let window = ContextPolicy {
+        window: Some(32_768),
+        ..policy
+    };
+    assert_eq!(window.limit(), Some(26_214));
+    let both = ContextPolicy {
+        max_context: Some(20_000),
+        ..window
+    };
+    assert_eq!(both.limit(), Some(20_000));
+    let only_max = ContextPolicy {
+        max_context: Some(5_000),
+        ..policy
+    };
+    assert_eq!(only_max.limit(), Some(5_000));
+}
+
+#[test]
+fn reads_the_threshold_and_the_answer() {
+    assert_eq!(parse_threshold("80%"), Ok(80));
+    assert_eq!(parse_threshold("100"), Ok(100));
+    for bad in ["0", "101", "80 %", "x", ""] {
+        assert!(parse_threshold(bad).is_err(), "{bad}");
+    }
+    for (text, answer) in [
+        ("compact", OnContextFull::Compact),
+        ("handoff", OnContextFull::Handoff),
+        ("stop", OnContextFull::Stop),
+    ] {
+        assert_eq!(text.parse::<OnContextFull>(), Ok(answer));
+        assert_eq!(answer.to_string(), text);
+    }
+    assert_eq!(
+        "drop".parse::<OnContextFull>(),
+        Err("`on_context_full=drop` is not `compact`, `handoff` or `stop`".to_string())
+    );
+}
+
+#[test]
+fn estimate_next_starts_from_the_prompt_tokens_of_the_last_request() {
+    let messages = vec![
+        Message::System("s".repeat(400)),
+        Message::User("u".repeat(400)),
+        Message::User("new".repeat(100)),
+    ];
+    let all = estimate_tokens(&messages);
+    assert_eq!(estimate_next(&messages, None), all);
+    let new = estimate_tokens(&messages[2..]);
+    assert_eq!(estimate_next(&messages, Some((5_000, 2))), 5_000 + new);
+    // A count of messages that is too large is not valid.
+    assert_eq!(estimate_next(&messages, Some((5_000, 9))), all);
+}
+
+#[test]
+fn compacts_at_the_threshold_of_the_window() {
+    // The limit is 50% of 2,000 tokens. The result of `big` is about 1,000
+    // tokens, so the second request is over it.
+    let mut client = ScriptedClient::new(vec![call("c1"), text("summary"), text("done")]);
+    let output = coder()
+        .context_window(Some(2_000))
+        .context_threshold(50)
+        .run_with(&mut client, "task", "")
+        .unwrap();
+    assert_eq!(output, "done");
+    assert_eq!(client.summary_requests(), 1);
+}
+
+#[test]
+fn stops_after_max_compactions() {
+    let mut client = ScriptedClient::new(vec![call("c1"), text("summary"), call("c2")]);
+    let mut agent = coder().max_context(Some(500)).max_compactions(1);
+    let error = agent.run_with(&mut client, "task", "").unwrap_err();
+    assert!(
+        error.starts_with("`agent:coder` stopped, because its context of about "),
+        "{error}"
+    );
+    assert!(
+        error.ends_with("again, after 1 compactions (`max_compactions=1`)"),
+        "{error}"
+    );
+    assert_eq!(client.summary_requests(), 1);
+}
+
+#[test]
+fn on_context_full_stop_fails_without_a_summary() {
+    let mut client = ScriptedClient::new(vec![call("c1")]);
+    let error = coder()
+        .max_context(Some(500))
+        .on_context_full(OnContextFull::Stop)
+        .run_with(&mut client, "task", "")
+        .unwrap_err();
+    assert!(
+        error.ends_with("over its limit of 500 (`on_context_full=stop`)"),
+        "{error}"
+    );
+    assert_eq!(client.summary_requests(), 0);
+}
+
+#[test]
+fn on_context_full_handoff_ends_with_the_summary() {
+    let mut client = ScriptedClient::new(vec![call("c1"), text("I read the file. Next: fix it.")]);
+    let mut agent = coder()
+        .max_context(Some(500))
+        .on_context_full(OnContextFull::Handoff);
+    let error = agent.run_with(&mut client, "task", "").unwrap_err();
+    assert!(error.contains("ended with a handoff"), "{error}");
+    assert!(
+        error.ends_with("Its summary of the work:\nI read the file. Next: fix it."),
+        "{error}"
+    );
+    let handoff = agent.handoff().unwrap();
+    assert_eq!(handoff.summary, "I read the file. Next: fix it.");
+    assert_eq!(handoff.limit, 500);
+    assert!(handoff.context_tokens > 500);
+}
+
+#[test]
+fn the_first_request_over_the_window_cannot_start() {
+    let input = "x".repeat(8_000);
+    let mut client = ScriptedClient::new(vec![]);
+    let error = coder()
+        .context_window(Some(1_000))
+        .run_with(&mut client, "task", &input)
+        .unwrap_err();
+    assert!(
+        error.starts_with("`agent:coder` cannot start, because its task and input are about"),
+        "{error}"
+    );
+    assert!(error.ends_with("more than its context limit of 800. Shorten the input, or raise `context_window=` or `context_threshold=`"), "{error}");
+
+    // Without a window, `max_context=` alone lets the first request go, as
+    // before.
+    let mut client = ScriptedClient::new(vec![text("done")]);
+    let output = coder()
+        .max_context(Some(500))
+        .run_with(&mut client, "task", &input)
+        .unwrap();
+    assert_eq!(output, "done");
+}
+
+#[test]
+fn the_prompt_tokens_of_the_server_count_more_than_the_estimate() {
+    // The messages are short, but the server says that the prompt had
+    // 5,000 tokens, for example because of the tools.
+    let reply = Reply {
+        prompt_tokens: Some(5_000),
+        ..call("c1")
+    };
+    let mut client = ScriptedClient::new(vec![reply]);
+    let error = AgentToolLoop::new(AgentType::Coder)
+        .with_tools(Vec::new())
+        .max_context(Some(1_000))
+        .on_context_full(OnContextFull::Stop)
+        .run_with(&mut client, "task", "")
+        .unwrap_err();
+    assert!(error.contains("context of about 50"), "{error}");
+}
