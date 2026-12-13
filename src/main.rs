@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use atama::jobserver::{self, Root};
 use atama::progress::{self, DEFAULT_KEEP_RUNS};
 use atama::{
     ActionRunner, ActorRunner, DryRunner, Executor, Job, Progress, local_timestamp,
@@ -33,6 +34,57 @@ enum Command {
     Run(RunArgs),
     /// Print the state of a job run in this directory, as JSON
     Status(StatusArgs),
+    /// Manage the queue of the job server
+    Jobserver(JobserverArgs),
+}
+
+#[derive(Args, Debug)]
+struct JobserverArgs {
+    /// The root directory of the job server. The default is
+    /// $ATAMA_JOBSERVER_ROOT, else ~/.atama/jobserver
+    #[arg(long, global = true)]
+    root: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: JobserverCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum JobserverCommand {
+    /// Put a job into the queue, and print its job ID
+    Submit(SubmitArgs),
+    /// List the jobs of the queue: running, pending, done, failed and cancelled
+    List(ListArgs),
+}
+
+#[derive(Args, Debug)]
+struct SubmitArgs {
+    /// The job file (markdown)
+    job_file: PathBuf,
+
+    /// The trigger time: `now`, a local time as "2026-12-14 02:00", or a
+    /// time with an offset as 2026-12-14T02:00:00+01:00
+    #[arg(long)]
+    at: String,
+
+    /// The working directory of the job. The default is the current directory
+    #[arg(long)]
+    workdir: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
+struct ListArgs {
+    /// Print the jobs as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Print only the pending jobs, in the order of their trigger times
+    #[arg(long)]
+    schedule: bool,
+
+    /// The most jobs of each of done, failed and cancelled, the newest first
+    #[arg(long, default_value_t = jobserver::view::DEFAULT_LIMIT)]
+    limit: usize,
 }
 
 #[derive(Args, Debug)]
@@ -82,6 +134,7 @@ fn main() -> ExitCode {
     match cli.command {
         Some(Command::Status(args)) => status(&args),
         Some(Command::Run(args)) => run(&args),
+        Some(Command::Jobserver(args)) => jobserver(args),
         None => run(&cli.run),
     }
 }
@@ -220,5 +273,58 @@ fn status(args: &StatusArgs) -> ExitCode {
             return ExitCode::from(progress::exit_code(&state));
         }
         std::thread::sleep(interval);
+    }
+}
+
+/// Runs a subcommand of `atama jobserver`.
+fn jobserver(args: JobserverArgs) -> ExitCode {
+    let root = match jobserver::root_path(args.root, |name| std::env::var(name).ok()) {
+        Ok(path) => Root::new(path),
+        Err(err) => {
+            print_error(&err);
+            return ExitCode::FAILURE;
+        }
+    };
+    let now = chrono::Local::now().fixed_offset();
+    match args.command {
+        JobserverCommand::Submit(args) => {
+            let workdir = args.workdir.unwrap_or_else(|| PathBuf::from("."));
+            match jobserver::submit::submit(&root, &args.job_file, &args.at, &workdir, now) {
+                Ok(submitted) => {
+                    for warning in &submitted.warnings {
+                        print_warning(&format!("{}: {warning}", args.job_file.display()));
+                    }
+                    println!("{}", submitted.id);
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    print_error(&err);
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        JobserverCommand::List(args) => {
+            let listing = match jobserver::view::collect(&root, progress::process_alive) {
+                Ok(listing) => listing,
+                Err(err) => {
+                    print_error(&format!("cannot read {}: {err}", root.path().display()));
+                    return ExitCode::FAILURE;
+                }
+            };
+            match args.json {
+                true => {
+                    let json = listing.to_json(now, args.limit, args.schedule);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&json).expect("a JSON value serializes")
+                    );
+                }
+                false => print!(
+                    "{}",
+                    jobserver::view::render(&listing, now, args.limit, args.schedule)
+                ),
+            }
+            ExitCode::SUCCESS
+        }
     }
 }

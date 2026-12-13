@@ -1042,3 +1042,141 @@ fn a_long_loop_runs_rounds_and_reports_them() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Runs `atama jobserver` with `args`, without `ATAMA_JOBSERVER_ROOT` of
+/// the environment.
+fn run_jobserver(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg("jobserver")
+        .args(args)
+        .env_remove("ATAMA_JOBSERVER_ROOT")
+        .env("ATAMA_STATE_DIR", shared_state_dir())
+        .output()
+        .expect("failed to run atama binary")
+}
+
+#[test]
+fn jobserver_submit_puts_a_job_into_the_list() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver",
+        "# Nightly report\n\n## Step\n\n- actions:\n  - mock\n",
+    );
+    let root = dir.join("root").display().to_string();
+
+    let output = run_jobserver(&[
+        "--root",
+        &root,
+        "submit",
+        &job,
+        "--at",
+        "2030-01-01T02:00:00+01:00",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "nightly-report\n");
+    let output = run_jobserver(&["submit", &job, "--at", "now", "--root", &root]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "nightly-report-2\n"
+    );
+
+    let output = run_jobserver(&["--root", &root, "list"]);
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("job server  not running  root "), "{text}");
+    let pending: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("PENDING"))
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(pending, ["nightly-report-2", "nightly-report"], "{text}");
+
+    let output = run_jobserver(&["--root", &root, "list", "--schedule"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("PENDING  ID"), "{text}");
+
+    let output = run_jobserver(&["--root", &root, "list", "--json", "--limit", "1"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["pending"][1]["id"], "nightly-report");
+    assert_eq!(
+        json["pending"][1]["trigger_at"],
+        "2030-01-01T02:00:00+01:00"
+    );
+    assert_eq!(json["server"]["running"], false);
+}
+
+#[test]
+fn jobserver_takes_the_root_from_the_environment() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-env",
+        "# Env job\n\n## Step\n\n- actions:\n  - mock\n",
+    );
+    let root = dir.join("root");
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["jobserver", "submit", &job, "--at", "now"])
+        .env("ATAMA_JOBSERVER_ROOT", &root)
+        .env("ATAMA_STATE_DIR", shared_state_dir())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(root.join("pending/env-job.md").exists());
+    assert!(root.join("pending/env-job.schedule").exists());
+}
+
+#[test]
+fn jobserver_fails_without_a_root() {
+    let output = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["jobserver", "list"])
+        .env_remove("ATAMA_JOBSERVER_ROOT")
+        .env_remove("HOME")
+        .env("ATAMA_STATE_DIR", shared_state_dir())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot find the root of the job server"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn jobserver_fails_on_an_invalid_job_or_root() {
+    let (dir, job) = job_in_temp_dir("jobserver-bad", "no heading\n");
+    let root = dir.join("root").display().to_string();
+
+    let output = run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!dir.join("root/pending").exists());
+
+    // A file in place of the root cannot be read.
+    let output = run_jobserver(&["--root", &job, "list"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot read"), "{stderr}");
+}
+
+#[test]
+fn jobserver_prints_the_warnings_of_the_job() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-warn",
+        // `submit` only parses the job, so the agent never runs.
+        "```config\nc: model=m, base_url=http://localhost:1, effort=high\n```\n\n# Warn\n\n## Step\n\n- actions:\n  - agent:coder\n    - model=c\n",
+    );
+    let root = dir.join("root").display().to_string();
+    let output = run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "warn\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("effort=high"), "{stderr}");
+}

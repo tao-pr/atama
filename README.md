@@ -351,7 +351,8 @@ cargo run -- run jobs/sample_long_running.md
 cargo run -- --help
 ```
 
-A job file named `run`, `status` or `help` needs a path, as in `./run`.
+A job file named `run`, `status`, `jobserver` or `help` needs a path, as in
+`./run`.
 
 Atama runs the actions in the directory where you start it. The log shows
 each action with `$` and each output line with `|`:
@@ -486,6 +487,66 @@ each round to `handoff-<task>-<action>-<round>.md`. Atama keeps the 20
 newest runs. To keep another number, add `--keep-runs <n>` to the job
 command. To use another state directory, set `ATAMA_STATE_DIR`, for both
 the job and `atama status`.
+
+## Job server queue
+
+The job server runs jobs at a time that you set. The plan is in
+`plans/job-server-queue.md`. Now, only the queue exists: you can add jobs
+and list them. The server that starts the jobs comes in a later phase.
+
+The queue is a root directory. Its default is `~/.atama/jobserver`. To use
+another root, give `--root <dir>` or set `ATAMA_JOBSERVER_ROOT`. The root
+has one folder for each state of a job: `pending/`, `running/`, `done/`,
+`failed/` and `cancelled/`. The folder of the job file is the state of the
+job.
+
+To add a job to the queue, run `atama jobserver submit`:
+
+```sh
+# Run the job at 02:00 local time, in the current directory
+atama jobserver submit jobs/report.md --at "2026-12-14 02:00"
+
+# Run the job as soon as the server can, in another directory
+atama jobserver submit jobs/report.md --at now --workdir ~/code/docs
+```
+
+`--at` takes `now`, a local time such as `2026-12-14 02:00`, or a time with
+an offset, such as `2026-12-14T02:00:00+01:00`. Atama parses the job first,
+so an invalid job does not go into the queue. It then copies the job file
+to `pending/<id>.md` and writes the schedule file `pending/<id>.schedule`.
+It prints the job ID.
+
+The job ID comes from the title of the job. Atama keeps the first five
+words, in lowercase, with only ASCII letters and digits, and puts `-`
+between the words. For example, `# Research & build: Rust CLI (v2.1)`
+gets the ID `research-build-rust-cli-v21`. If a pending or running job
+has the same ID, the new job gets `-2`, `-3` and so on.
+
+A schedule file has one `<key>: <value>` line for each setting:
+
+```text
+at: 2026-12-14T02:00:00+01:00
+workdir: /Users/me/code/docs
+max_restarts: 3
+args: --keep-runs 5
+```
+
+Only `at` is necessary. You can also copy a job file and write its
+schedule file by hand. Write the job file first, and give it the job ID
+of its title as its name.
+
+To see all jobs, run `atama jobserver list`. It shows the running jobs,
+the pending jobs in the order of their trigger times, and the newest done,
+failed and cancelled jobs. It also shows each problem: an invalid job file,
+a wrong name, a job without a schedule file, and files without a job file.
+A job without a status file shows `-` for the data that it does not have.
+
+```sh
+atama jobserver list              # All jobs, 10 of each ended folder
+atama jobserver list --limit 50   # 50 of each ended folder
+atama jobserver list --schedule   # Only the pending jobs
+atama jobserver list --json       # All jobs as JSON
+```
 
 ## Mock Server
 

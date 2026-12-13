@@ -1,0 +1,47 @@
+//! The job server: a queue of jobs in a directory, the root.
+//!
+//! `plans/job-server-queue.md` has the plan. Phase 1 is the queue without
+//! a server: the layout of the root ([`root`]), the schedule file
+//! ([`schedule`]), the status file ([`status`]), `atama jobserver submit`
+//! ([`submit`]) and `atama jobserver list` ([`view`]).
+
+pub mod root;
+pub mod schedule;
+pub mod status;
+pub mod submit;
+pub mod view;
+
+use std::path::PathBuf;
+
+pub use root::{Folder, JobFiles, Kind, Root, job_id};
+pub use schedule::{At, Schedule};
+pub use status::JobStatus;
+
+/// The environment variable that sets the root, if `--root` does not.
+pub const ROOT_VAR: &str = "ATAMA_JOBSERVER_ROOT";
+
+/// The root below the home directory, if neither `--root` nor
+/// [`ROOT_VAR`] sets it.
+pub const DEFAULT_ROOT: &str = ".atama/jobserver";
+
+/// The root of the job server: `flag` (`--root`), else [`ROOT_VAR`], else
+/// [`DEFAULT_ROOT`] in the home directory. `env` reads an environment
+/// variable, so that tests can give a fake environment.
+pub fn root_path(
+    flag: Option<PathBuf>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = flag {
+        return Ok(path);
+    }
+    if let Some(path) = env(ROOT_VAR).filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    match env("HOME").filter(|home| !home.is_empty()) {
+        Some(home) => Ok(PathBuf::from(home).join(DEFAULT_ROOT)),
+        None => Err(format!(
+            "cannot find the root of the job server: set --root or {ROOT_VAR}, \
+             because HOME is not set"
+        )),
+    }
+}

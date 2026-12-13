@@ -737,7 +737,7 @@ mock server, as `tests/claude_api.rs` does, or a mock `AgentsApi`.
 ## Progress
 
 `src/progress.rs` records the progress of each job run, for the
-`atama status` command. `PLAN-long-loop.md` has the plan, and the plan
+`atama status` command. `plans/long-loop.md` has the plan, and the plan
 is done: tasks, actions, the progress of agents, the tree view, the
 context policy, the long loop and its samples. Its "Left out" section
 lists the items that it did not finish.
@@ -813,6 +813,53 @@ and of `ClaudeAgentRun` in `tests/claude_agent.rs`. Tests of the tree are
 in `tests/status_tree.rs`. Tests of the subcommands are in `tests/cli.rs`. Each test that runs `atama` sets
 `ATAMA_STATE_DIR` to a temporary directory, so that no test writes to
 `.atama/runs` of the project.
+
+## Job server
+
+`plans/job-server-queue.md` has the plan of the job server, in six
+phases, and `plans/job-server-queue-diagrams.html` has its diagrams.
+Phase 1 is done: the root, the schedule file, `atama jobserver submit`
+and `atama jobserver list`. The server loop, the lock, the recovery,
+`ps`, `logs`, `cancel` and `jobserver.conf` come in later phases.
+
+The code is in `src/jobserver.rs` and `src/jobserver/`:
+
+- `src/jobserver.rs` has `root_path`. The root is `--root`, else
+  `ATAMA_JOBSERVER_ROOT` (`ROOT_VAR`), else `~/.atama/jobserver`
+  (`DEFAULT_ROOT`).
+- `root.rs` has `Root`, `Folder`, `Kind`, `JobFiles` and `job_id`. The
+  folder of the job file is the state of the job. `Root::scan` groups the
+  files of a folder by base name, and skips hidden and `.tmp` files.
+  `Root::move_job` moves the files of a job in `Kind::MOVE_ORDER`, with the
+  job file last, and fails before it moves anything if a target exists.
+  The names in an ended folder are `<yyyymmdd>-<id>[_<n>]` (`ended_base`,
+  `Root::free_ended_base`). `write_new` never replaces a file, and
+  `write_atomic` writes a `.tmp` file and renames it.
+- `schedule.rs` has `Schedule` and `At`. `Schedule::parse` reads the
+  `<key>: <value>` lines `at`, `workdir`, `max_restarts` and `args`, and
+  `Schedule::to_text` writes them. `args:` uses `split_quoted` of
+  `src/parser.rs`.
+- `status.rs` has `JobStatus`, the status file `<id>.status.json`. A
+  missing field reads as `None` or its default.
+- `submit.rs` has `submit`. It parses the job, makes the ID with
+  `Root::free_id`, writes the job file with `write_new`, and writes the
+  schedule file last.
+- `view.rs` has `collect`, `render` and `Listing::to_json` for `list`.
+  `server_state` reads the PID of `jobserver.lock`. A pending job with a
+  problem (`Entry::problem`) comes after the jobs that can start. A file
+  without a job file is an orphan, unless its job file is in the other of
+  `pending/` and `running/`.
+
+`main` has `Command::Jobserver` with `JobserverCommand::Submit` and
+`JobserverCommand::List`. The settings line of `list` comes with
+`jobserver.conf` in phase 2.
+
+Tests are in `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`,
+`tests/jobserver_status.rs`, `tests/jobserver_submit.rs` and
+`tests/jobserver_view.rs`, each with its own temporary root. Tests of the
+subcommands are in `tests/cli.rs`. They give `--root` or
+`ATAMA_JOBSERVER_ROOT` to the child process, so no test writes to
+`~/.atama/jobserver`.
 
 ## Signals
 

@@ -277,8 +277,8 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
 
 #[test]
 fn the_judge_sample_has_a_writer_and_a_larger_judge() {
-    let (job, warnings) =
-        parse_job_with_warnings(include_str!("../jobs/sample_judge_loop.md")).expect("job should parse");
+    let (job, warnings) = parse_job_with_warnings(include_str!("../jobs/sample_judge_loop.md"))
+        .expect("job should parse");
     assert!(warnings.is_empty(), "{warnings:?}");
     let names: Vec<&str> = job.tasks.iter().map(|task| task.id.as_str()).collect();
     assert_eq!(names, ["Prepare", "Write the guide"]);
@@ -309,11 +309,20 @@ fn the_judge_sample_has_a_writer_and_a_larger_judge() {
     // The judge is a different, larger model than the writer.
     let judge = judge_profile.as_deref().expect("the loop has a judge");
     assert_eq!(judge.model, "gpt-6.2-sol");
-    let Actor::AgentTool { profile, params, .. } = inner.as_ref() else {
+    let Actor::AgentTool {
+        profile, params, ..
+    } = inner.as_ref()
+    else {
         panic!("not an agent: {inner:?}");
     };
-    assert_eq!(profile.as_ref().expect("a profile").model, "claude-haiku-5-5");
-    assert!(params.contains(&"max_output=250 words".to_string()), "{params:?}");
+    assert_eq!(
+        profile.as_ref().expect("a profile").model,
+        "claude-haiku-5-5"
+    );
+    assert!(
+        params.contains(&"max_output=250 words".to_string()),
+        "{params:?}"
+    );
     assert!(!params.iter().any(|p| p.starts_with("loop=")), "{params:?}");
 
     assert!(matches!(actions[2], Actor::WriteFile { .. }));
