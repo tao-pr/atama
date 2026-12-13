@@ -172,8 +172,8 @@ also needs a file that is not empty.
 
 ## Agents
 
-An `agent:<type>` action sends its task to a chat model. There are three
-agent types:
+An `agent:<type>` action sends its task to a model. There are four agent
+types:
 
 - `coder` runs bash commands to do a task.
 - `summarizer` summarizes its input. It has no tools.
@@ -182,6 +182,7 @@ agent types:
   steps, tokens and time stop the run. A judge can block a tool call that
   breaks the guardrails. `protect=` names paths that the agent cannot
   write, enforced by the [macOS sandbox](ACTIONS.md#protected-paths).
+- `claude-agent` runs a Claude Managed Agent (see below).
 
 [ACTIONS.md](ACTIONS.md#agenttype) describes the options of each agent, and
 [TOOLS.md](TOOLS.md) lists their tools. A ```` ```budget:<name> ```` block
@@ -305,7 +306,7 @@ gets the errors and tries again, up to `max_steps` replies.
 Add `--debug` to write the configuration, each request, reply and tool call
 of an agent to stderr, as pretty JSON, without the API key. Each block
 starts with a line such as
-`=== agent:coder step 1: tool call 1 of 2: bash (id call-1) ===`. To save
+`=== agent:coder (local-qwen) step 1: tool call 1 of 2: bash (id call-1) ===`. To save
 it in a file, add `2> debug.log`.
 
 For `agent:claude-agent`, only `--debug` shows the link of the session in
@@ -468,6 +469,8 @@ does not use is `null`:
   schema, on one line.
 - `time_limit_s`: `max_time=` in seconds. `session`: the session of a
   `claude-agent` action.
+- `round`, `max_rounds`, `stalls`, `loop_tokens` and `loop_time_limit_s`:
+  the progress of a [long loop](#long-loops-optional).
 
 Atama writes the agent fields at most every 0.5 seconds. A compaction or a
 failed check writes at once.
@@ -477,9 +480,12 @@ job, and 2 if it finds no run.
 
 Each run also writes `events.jsonl`, with one JSON line and a timestamp
 for each change. The agent events are `compacted`, `check_failed`,
-`context_full` and `handoff`. Atama keeps the 20 newest runs. To keep another number,
-add `--keep-runs <n>` to the job command. To use another state directory,
-set `ATAMA_STATE_DIR`, for both the job and `atama status`.
+`context_full` and `handoff`, and in a long loop `round_started`,
+`round_ended` and `loop_passed`. A long loop also writes the handoff of
+each round to `handoff-<task>-<action>-<round>.md`. Atama keeps the 20
+newest runs. To keep another number, add `--keep-runs <n>` to the job
+command. To use another state directory, set `ATAMA_STATE_DIR`, for both
+the job and `atama status`.
 
 ## Mock Server
 
@@ -488,9 +494,14 @@ To test API calls, you can run a mock server with
 v3 spec, with mock authentication and authorization.
 
 ```sh
-cd siga & cargo build --release
-./target/release/siga --api tests/data/petstore.yaml
+# In the directory next to atama, build siga once
+cd ../siga && cargo build --release && cd ../atama
+
+# From the root of atama, start the mock API
+../siga/target/release/siga --api jobs/sample-api.yaml
 ```
+
+[jobs/sample_api_calls.md](jobs/sample_api_calls.md) uses this server.
 
 ## Testing
 
@@ -510,9 +521,13 @@ call a real model or the real Tavily API, so `cargo test` needs no network.
 
 ## Utilities / Scripts
 
-If you run local LLM via Ollama, list the models and params with:
+If you run a local model with Ollama, list the models with their size,
+quantization and context length:
 
 ```bash
-./ollama-list-models.sh
-./ollama-list-params.sh <hostname>
+./ollama-list-models.sh            # Ollama on localhost:11434
+./ollama-list-models.sh gpu-box    # Ollama on another host
 ```
+
+To set `context_window=` of a profile, use the `CONTEXT` column, or the
+context length that `ollama show <model>` prints.
