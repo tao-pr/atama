@@ -492,9 +492,9 @@ the job and `atama status`.
 
 The job server runs jobs at a time that you set. The plan is in
 `plans/job-server-queue.md`. Now, you can add jobs, list them, and run a
-server that starts each job at its time. The server does not yet recover
-the jobs of an earlier server, and it has no `cancel`, `ps` or `logs`.
-These come in later phases.
+server that starts each job at its time. A new server recovers the jobs
+that an earlier server left in `running/`. The server has no `cancel`,
+`ps` or `logs` yet. These come in later phases.
 
 The queue is a root directory. Its default is `~/.atama/jobserver`. To use
 another root, give `--root <dir>` or set `ATAMA_JOBSERVER_ROOT`. The root
@@ -589,6 +589,33 @@ queue and stops. The jobs that run go on, because each job runs in its
 own session. `atama jobserver stop` sends `SIGTERM` to the server, and
 waits until the server stops.
 
+When the server starts, it recovers each job in `running/`. It does the
+same at each look for a job file that you put into `running/` yourself:
+
+1. If the job ended before the server stopped, the server moves it to
+   `done/` or `failed/`.
+2. If the process of the job still runs, the server adopts it. The server
+   makes sure that the process is the job: the command line of the
+   process must name `running/<id>.md`. When the process ends, the status
+   in its `state.json` decides between `done/` and `failed/`.
+3. If the process is gone and its `state.json` says `succeeded`, the job
+   goes to `done/`.
+4. Else, the server starts the job again, from its first task, and the
+   log of the job gets `atama jobserver: restart <n> of <max>, the
+   process <pid> is gone`. After `max_restarts:` restarts of the schedule
+   file (default 3), the job goes to `failed/`.
+
+To move each lost job to `failed/` and restart none, give
+`--ignore-failed-jobs` or set `ignore_failed_job: true`. A restart runs
+the whole job again, so use `skip_if:` for tasks whose work must not run
+twice.
+
+Each file of a job follows its job file between `pending/` and
+`running/`. So if a server stops in the middle of a move, the next server
+finishes the move. If you move the job file of a running job out of
+`running/`, the job goes on. When it ends, the server writes its status
+file next to the job file, if one is there, and moves nothing.
+
 The file `jobserver.conf` in the root holds the settings of the server.
 It is optional. Each line is `<key>: <value>`:
 
@@ -597,6 +624,8 @@ It is optional. Each line is `<key>: <value>`:
 poll: 1s
 # The most jobs that run at the same time (default 1)
 max_jobs_running: 2
+# true moves each lost job to failed/ at the start (default false)
+ignore_failed_job: false
 ```
 
 A flag of `start` replaces the value of the file. The server reads the

@@ -3,170 +3,16 @@
 //! fake launcher, so they start no process, and a fake clock.
 #![cfg(unix)]
 
-use std::cell::Cell;
-use std::collections::HashMap;
+mod jobserver_support;
+
 use std::fs;
-use std::io;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use atama::jobserver::Folder;
 use atama::jobserver::launch::{JobProcess, LaunchSpec, Launcher, ProcessLauncher};
-use atama::jobserver::server::JobServer;
-use atama::jobserver::{Folder, JobStatus, Root, ServerConfig};
-use chrono::{DateTime, FixedOffset, Local};
-
-/// The jobs that a [`FakeLauncher`] started, and the exit codes of the
-/// jobs that ended, by ID.
-#[derive(Clone, Default)]
-struct Jobs {
-    started: Arc<Mutex<Vec<LaunchSpec>>>,
-    exits: Arc<Mutex<HashMap<String, Result<i32, String>>>>,
-}
-
-impl Jobs {
-    fn started(&self) -> Vec<String> {
-        let started = self.started.lock().unwrap();
-        started.iter().map(|spec| spec.id.clone()).collect()
-    }
-
-    fn exit(&self, id: &str, code: i32) {
-        self.exits.lock().unwrap().insert(id.to_string(), Ok(code));
-    }
-
-    fn break_wait(&self, id: &str) {
-        let error = "no such process".to_string();
-        self.exits
-            .lock()
-            .unwrap()
-            .insert(id.to_string(), Err(error));
-    }
-}
-
-/// A launcher that starts no process. Each job gets the PID 1000 and the
-/// number of its start. With `fail`, each start fails with that error.
-struct FakeLauncher {
-    jobs: Jobs,
-    fail: Option<String>,
-}
-
-impl Launcher for FakeLauncher {
-    fn launch(&mut self, spec: &LaunchSpec) -> Result<Box<dyn JobProcess>, String> {
-        if let Some(error) = &self.fail {
-            return Err(error.clone());
-        }
-        let mut started = self.jobs.started.lock().unwrap();
-        started.push(spec.clone());
-        Ok(Box::new(FakeProcess {
-            id: spec.id.clone(),
-            pid: 1000 + started.len() as u32,
-            exits: self.jobs.exits.clone(),
-        }))
-    }
-}
-
-struct FakeProcess {
-    id: String,
-    pid: u32,
-    exits: Arc<Mutex<HashMap<String, Result<i32, String>>>>,
-}
-
-impl JobProcess for FakeProcess {
-    fn pid(&self) -> u32 {
-        self.pid
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<i32>> {
-        match self.exits.lock().unwrap().get(&self.id) {
-            None => Ok(None),
-            Some(Ok(code)) => Ok(Some(*code)),
-            Some(Err(error)) => Err(io::Error::other(error.clone())),
-        }
-    }
-}
-
-fn time(text: &str) -> DateTime<FixedOffset> {
-    DateTime::parse_from_rfc3339(text).unwrap()
-}
-
-/// The date of `time` in the names of the ended folders.
-fn date(time: DateTime<FixedOffset>) -> String {
-    time.with_timezone(&Local).format("%Y%m%d").to_string()
-}
-
-/// A test root, its server with a fake launcher, the jobs, and the clock.
-struct Setup {
-    root: Root,
-    server: JobServer,
-    jobs: Jobs,
-    clock: Rc<Cell<DateTime<FixedOffset>>>,
-}
-
-fn setup(name: &str, max_jobs_running: usize, fail: Option<&str>) -> Setup {
-    let dir = std::env::temp_dir().join(format!("atama-jobserver-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    let root = Root::new(&dir);
-    root.create_dirs().unwrap();
-    let jobs = Jobs::default();
-    let clock = Rc::new(Cell::new(time("2026-12-13T12:00:00+01:00")));
-    let config = ServerConfig {
-        poll: Duration::from_millis(10),
-        max_jobs_running,
-    };
-    let launcher = FakeLauncher {
-        jobs: jobs.clone(),
-        fail: fail.map(str::to_string),
-    };
-    let now = clock.clone();
-    let server =
-        JobServer::new(Root::new(&dir), config, Box::new(launcher)).clock(move || now.get());
-    Setup {
-        root,
-        server,
-        jobs,
-        clock,
-    }
-}
-
-impl Setup {
-    /// Puts a job with the title of `id` into `pending/`.
-    fn pending(&self, id: &str, at: &str) {
-        let dir = self.root.dir(Folder::Pending);
-        let title = id.replace('-', " ");
-        fs::write(
-            dir.join(format!("{id}.md")),
-            format!("# {title}\n\n## Step\n\n- actions:\n  - mock\n"),
-        )
-        .unwrap();
-        fs::write(
-            dir.join(format!("{id}.schedule")),
-            format!("at: {at}\nworkdir: /tmp\nargs: --keep-runs 5\n"),
-        )
-        .unwrap();
-    }
-
-    fn file(&self, folder: Folder, name: &str) -> String {
-        fs::read_to_string(self.root.dir(folder).join(name)).unwrap()
-    }
-
-    fn exists(&self, folder: Folder, name: &str) -> bool {
-        self.root.dir(folder).join(name).exists()
-    }
-
-    fn status(&self, folder: Folder, base: &str) -> JobStatus {
-        JobStatus::read(&self.root.dir(folder).join(format!("{base}.status.json"))).unwrap()
-    }
-
-    fn server_log(&self) -> String {
-        fs::read_to_string(self.root.path().join("jobserver.log")).unwrap_or_default()
-    }
-
-    fn advance(&self, seconds: i64) {
-        self.clock
-            .set(self.clock.get() + chrono::Duration::seconds(seconds));
-    }
-}
+use jobserver_support::{date, setup, time};
 
 #[test]
 fn starts_a_due_job_and_not_a_later_one() {
@@ -336,8 +182,10 @@ fn a_job_that_cannot_start_goes_to_failed() {
 fn a_job_that_cannot_move_waits_and_the_log_names_it_once() {
     let mut s = setup("blocked", 2, None);
     s.pending("twin", "2026-12-13T11:59:00+01:00");
-    // A job file of an earlier server, with the same name.
-    fs::write(s.root.dir(Folder::Running).join("twin.md"), "# twin\n").unwrap();
+    // A log of the same name in both folders: the log in running/ cannot
+    // follow its job file, and the job cannot move to running/.
+    fs::write(s.root.dir(Folder::Pending).join("twin.log"), "pending\n").unwrap();
+    fs::write(s.root.dir(Folder::Running).join("twin.log"), "running\n").unwrap();
 
     s.server.start_up().unwrap();
     s.server.tick();
@@ -346,14 +194,19 @@ fn a_job_that_cannot_move_waits_and_the_log_names_it_once() {
     assert!(s.jobs.started().is_empty());
     let log = s.server_log();
     assert!(log.contains("job server started, PID"), "{log}");
-    assert!(log.contains("twin: left in running/"), "{log}");
+    assert_eq!(
+        log.matches("twin: running/twin.log stays, because pending/twin.log exists")
+            .count(),
+        1,
+        "{log}"
+    );
     assert_eq!(
         log.matches("twin: cannot move the job to running/").count(),
         1,
         "{log}"
     );
 
-    fs::remove_file(s.root.dir(Folder::Running).join("twin.md")).unwrap();
+    fs::remove_file(s.root.dir(Folder::Running).join("twin.log")).unwrap();
     s.server.tick();
     assert_eq!(s.jobs.started(), ["twin"]);
 }

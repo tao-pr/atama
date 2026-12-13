@@ -5,7 +5,8 @@
 //! ([`schedule`]), the status file ([`status`]), `atama jobserver submit`
 //! ([`submit`]) and `atama jobserver list` ([`view`]). Phase 2 is the
 //! server: its settings ([`config`]), its lock ([`lock`]), the start of a
-//! job ([`launch`]) and the main loop ([`server`]). The server uses
+//! job ([`launch`]) and the main loop ([`server`]). Phase 3 is the
+//! recovery of the jobs in `running/` ([`recover`]). The server uses
 //! `flock`, `setsid` and signals, so it is for Unix only.
 
 pub mod config;
@@ -13,6 +14,8 @@ pub mod config;
 pub mod launch;
 #[cfg(unix)]
 pub mod lock;
+#[cfg(unix)]
+pub mod recover;
 pub mod root;
 pub mod schedule;
 #[cfg(unix)]

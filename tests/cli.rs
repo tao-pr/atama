@@ -1267,7 +1267,7 @@ fn jobserver_runs_the_queue_until_stop() {
         "{text}"
     );
     assert!(
-        text.contains("settings    poll 1s  max_jobs_running 1"),
+        text.contains("settings    poll 1s  max_jobs_running 1  ignore_failed_job false"),
         "{text}"
     );
     assert!(text.contains("DONE  ID         ENDED"), "{text}");
@@ -1299,10 +1299,10 @@ fn jobserver_runs_the_queue_until_stop() {
 
 #[cfg(unix)]
 #[test]
-fn jobserver_a_job_does_not_keep_the_lock_of_a_killed_server() {
+fn jobserver_a_new_server_adopts_the_job_of_a_killed_server() {
     let (dir, job) = job_in_temp_dir(
         "jobserver-kill",
-        "# Slow job\n\n## Step\n\n- actions:\n  - bash sleep 30\n",
+        "# Slow job\n\n## Step\n\n- actions:\n  - bash sleep 3\n",
     );
     let root_dir = dir.join("root");
     let root = root_dir.display().to_string();
@@ -1310,35 +1310,83 @@ fn jobserver_a_job_does_not_keep_the_lock_of_a_killed_server() {
     let mut first = start_server(&root, &[]);
     let pid_file = root_dir.join("running/slow-job.pid");
     wait_until("the job runs", || pid_file.exists());
-    let job_pid: i32 = fs::read_to_string(&pid_file)
+    let job_pid: u32 = fs::read_to_string(&pid_file)
         .unwrap()
         .trim()
         .parse()
         .unwrap();
 
+    // The job does not keep the lock, so a second server starts while the
+    // job runs, and adopts it.
     first.0.kill().unwrap();
     first.0.wait().unwrap();
-    let second = start_server(&root, &[]);
-    let started = format!("job server started, PID {}", second.0.id());
-    wait_until("the second server starts", || {
-        fs::read_to_string(root_dir.join("jobserver.log")).is_ok_and(|log| log.contains(&started))
+    let _second = start_server(&root, &[]);
+    let server_log = root_dir.join("jobserver.log");
+    let adopted = format!("slow-job: adopted, PID {job_pid}");
+    wait_until("the second server adopts the job", || {
+        fs::read_to_string(&server_log).is_ok_and(|log| log.contains(&adopted))
     });
-
     assert!(
-        atama::progress::process_alive(job_pid as u32),
+        atama::progress::process_alive(job_pid),
         "the job still runs"
     );
-    let log = fs::read_to_string(root_dir.join("jobserver.log")).unwrap();
-    assert!(log.contains("slow-job: left in running/"), "{log}");
-    // The job runs in its own session, so its PID is its process group.
-    // SAFETY: `kill` only sends a signal.
-    unsafe { libc::kill(-job_pid, libc::SIGKILL) };
+
+    wait_until("the job is done", || {
+        names(&root_dir.join("done"))
+            .iter()
+            .any(|name| name.ends_with("-slow-job.status.json"))
+    });
+    let log = fs::read_to_string(&server_log).unwrap();
+    let ended = format!("slow-job: the adopted process {job_pid} ended after");
+    assert!(log.contains(&ended), "{log}");
+    assert!(log.contains("state succeeded, moved to done/"), "{log}");
     let output = run_jobserver(&["--root", &root, "stop"]);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_ignore_failed_jobs_moves_a_lost_job_to_failed() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-lost",
+        "# Lost job\n\n## Step\n\n- actions:\n  - bash sleep 30\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    let mut first = start_server(&root, &[]);
+    let pid_file = root_dir.join("running/lost-job.pid");
+    wait_until("the job runs", || pid_file.exists());
+    let job_pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    // The server and the job die. The job runs in its own session, so its
+    // PID is its process group.
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    // SAFETY: `kill` only sends a signal.
+    unsafe { libc::kill(-job_pid, libc::SIGKILL) };
+    wait_until("the job is gone", || {
+        !atama::progress::process_alive(job_pid as u32)
+    });
+
+    let _second = start_server(&root, &["--ignore-failed-jobs"]);
+    wait_until("the lost job is in failed/", || {
+        names(&root_dir.join("failed"))
+            .iter()
+            .any(|name| name.ends_with("-lost-job.status.json"))
+    });
+    let log = fs::read_to_string(root_dir.join("jobserver.log")).unwrap();
+    let expected = format!("not restarted (--ignore-failed-jobs), the process {job_pid} is gone");
+    assert!(log.contains(&expected), "{log}");
+    assert!(log.contains("ignore_failed_job true"), "{log}");
 }
 
 #[cfg(unix)]
@@ -1386,4 +1434,52 @@ fn jobserver_stop_and_start_fail_with_a_clear_error() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("cannot make"), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_a_relative_root_works_for_a_job_in_another_workdir() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-relative",
+        "# Relative root\n\n## Step\n\n- actions:\n  - bash pwd\n",
+    );
+    let workdir = dir.join("work");
+    fs::create_dir_all(&workdir).unwrap();
+    let workdir_text = workdir.display().to_string();
+    let jobserver = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_atama"));
+        command
+            .arg("jobserver")
+            .args(["--root", "root"])
+            .args(args)
+            .current_dir(&dir)
+            .env_remove("ATAMA_JOBSERVER_ROOT")
+            .env("ATAMA_STATE_DIR", shared_state_dir())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    };
+    let status = jobserver(&["submit", &job, "--at", "now", "--workdir", &workdir_text])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let _server = ServerProcess(jobserver(&["start", "--poll", "1s"]).spawn().unwrap());
+
+    let done = dir.join("root").join("done");
+    let failed = dir.join("root").join("failed");
+    wait_until("the job ended", || {
+        names(&done)
+            .iter()
+            .chain(names(&failed).iter())
+            .any(|name| name.ends_with(".status.json"))
+    });
+    assert!(names(&failed).is_empty(), "{:?}", names(&failed));
+    let name = names(&done)
+        .into_iter()
+        .find(|n| n.ends_with(".log"))
+        .unwrap();
+    let log = fs::read_to_string(done.join(name)).unwrap();
+    assert!(log.contains("/work\n"), "{log}");
+    // The state directory of the job is in the root, not in the workdir.
+    assert!(dir.join("root").join("runs").join("relative-root").is_dir());
 }

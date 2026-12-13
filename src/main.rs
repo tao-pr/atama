@@ -73,6 +73,11 @@ struct StartArgs {
     /// of jobserver.conf
     #[arg(long)]
     max_jobs_running: Option<String>,
+
+    /// Restart no lost job at the start: move each one to failed/. Sets
+    /// `ignore_failed_job: true` of jobserver.conf
+    #[arg(long)]
+    ignore_failed_jobs: bool,
 }
 
 #[derive(Args, Debug)]
@@ -371,6 +376,11 @@ fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
     use jobserver::lock::{LOCK_WAIT, ServerLock};
     use jobserver::server::{JobServer, install_stop_handler};
 
+    // A job runs in its `workdir`, so the paths in the root that it gets
+    // must not be relative to the working directory of the server.
+    // `absolute` fails only on an empty path, which clap refuses.
+    let path = std::path::absolute(root.path()).unwrap_or(root.path().to_path_buf());
+    let root = Root::new(path);
     let now = chrono::Local::now().fixed_offset();
     std::fs::create_dir_all(root.path())
         .map_err(|err| format!("cannot make {}: {err}", root.path().display()))?;
@@ -386,6 +396,7 @@ fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
             .set("max_jobs_running", max)
             .map_err(|err| format!("--max-jobs-running: {err}"))?;
     }
+    config.ignore_failed_job |= args.ignore_failed_jobs;
     let stop = install_stop_handler();
     let launcher = ProcessLauncher::current();
     let mut server = JobServer::new(root, config, Box::new(launcher)).echo(true);

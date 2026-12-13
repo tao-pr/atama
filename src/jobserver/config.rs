@@ -1,9 +1,9 @@
 //! The settings of the server, `{root}/jobserver.conf` (section 3.6 of the
 //! plan).
 //!
-//! Each line is `<key>: <value>`, as in the schedule file. Phase 2 has the
-//! keys `poll` and `max_jobs_running`. The other keys of the plan come with
-//! their phases, so the server fails on them now.
+//! Each line is `<key>: <value>`, as in the schedule file. The keys are
+//! `poll`, `max_jobs_running` and `ignore_failed_job`. The other keys of
+//! the plan come with their phases, so the server fails on them now.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -29,6 +29,9 @@ pub struct ServerConfig {
     pub poll: Duration,
     /// `max_jobs_running`: the most jobs that run at the same time.
     pub max_jobs_running: usize,
+    /// `ignore_failed_job`: with `true`, recovery restarts no lost job,
+    /// and moves it to `failed/` (section 7 of the plan).
+    pub ignore_failed_job: bool,
 }
 
 impl Default for ServerConfig {
@@ -36,6 +39,7 @@ impl Default for ServerConfig {
         ServerConfig {
             poll: DEFAULT_POLL,
             max_jobs_running: DEFAULT_MAX_JOBS_RUNNING,
+            ignore_failed_job: false,
         }
     }
 }
@@ -93,9 +97,21 @@ impl ServerConfig {
                             )
                         })?;
             }
+            "ignore_failed_job" => {
+                self.ignore_failed_job = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => {
+                        return Err(format!(
+                            "`ignore_failed_job: {value}` is not `true` or `false`"
+                        ));
+                    }
+                };
+            }
             _ => {
                 return Err(format!(
-                    "unknown key `{key}`, expected `poll` or `max_jobs_running`"
+                    "unknown key `{key}`, expected `poll`, `max_jobs_running` or \
+                     `ignore_failed_job`"
                 ));
             }
         }
@@ -105,9 +121,10 @@ impl ServerConfig {
     /// The settings as `key value` pairs, for the line of `list`.
     pub fn summary(&self) -> String {
         format!(
-            "poll {}  max_jobs_running {}",
+            "poll {}  max_jobs_running {}  ignore_failed_job {}",
             format_duration(self.poll),
-            self.max_jobs_running
+            self.max_jobs_running,
+            self.ignore_failed_job
         )
     }
 
@@ -116,6 +133,7 @@ impl ServerConfig {
         json!({
             "poll": format_duration(self.poll),
             "max_jobs_running": self.max_jobs_running,
+            "ignore_failed_job": self.ignore_failed_job,
         })
     }
 }

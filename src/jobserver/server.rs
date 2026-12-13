@@ -1,10 +1,10 @@
 //! The server: the main loop that starts the due jobs and ends the jobs
-//! that stop (sections 6.1 to 6.4 of the plan).
+//! that stop (sections 6.1 to 6.4 of the plan), and the recovery of the
+//! jobs in `running/` (section 7).
 //!
-//! Phase 2 has the steps 1 (reap), 4 (scan), 5 (start) and 7 (log) of the
-//! main loop. The server does not recover the jobs of an earlier server
-//! yet: it only logs each job file that it finds in `running/` at its
-//! start.
+//! The main loop has the steps 1 (reap), 2 (check `running/`), 4 (scan),
+//! 5 (start) and 7 (log). The cancel (step 3) and the cleanup (step 6)
+//! come in later phases.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -18,6 +18,7 @@ use chrono::{DateTime, FixedOffset, Local};
 
 use super::config::ServerConfig;
 use super::launch::{JobProcess, LaunchSpec, Launcher};
+use super::recover::{self, Found, Processes, RunInfo, SystemProcesses};
 use super::root::{Folder, Kind, Root, write_atomic};
 use super::schedule::{At, Schedule};
 use super::status::JobStatus;
@@ -33,12 +34,30 @@ pub const LOG_PREFIX: &str = "atama jobserver: ";
 /// The longest sleep between two looks at the stop flag.
 const STOP_CHECK: Duration = Duration::from_millis(50);
 
-/// A job that the server started and that did not end yet.
+/// A job that the server started or adopted, and that did not end yet.
 struct RunningJob {
     /// The base name of its files in `running/`, which is its job ID.
     base: String,
-    process: Box<dyn JobProcess>,
+    handle: Handle,
     status: JobStatus,
+}
+
+/// The process of a running job.
+enum Handle {
+    /// A child of the server: the server reads its exit code.
+    Child(Box<dyn JobProcess>),
+    /// A process of an earlier server, with its PID. It is not a child of
+    /// the server, so the server reads the end from its `state.json`.
+    Adopted(u32),
+}
+
+impl Handle {
+    fn pid(&self) -> u32 {
+        match self {
+            Handle::Child(process) => process.pid(),
+            Handle::Adopted(pid) => *pid,
+        }
+    }
 }
 
 /// The job server of one root.
@@ -48,10 +67,14 @@ pub struct JobServer {
     launcher: Box<dyn Launcher>,
     clock: Box<dyn Fn() -> DateTime<FixedOffset>>,
     echo: bool,
+    processes: Box<dyn Processes>,
     running: Vec<RunningJob>,
     /// The pending jobs that could not move to `running/`, so that the log
     /// names each one once.
     blocked: BTreeSet<String>,
+    /// The errors of step 2 that the log named, so that it names each one
+    /// once, although the step tries again at each tick.
+    stuck: BTreeSet<String>,
 }
 
 impl JobServer {
@@ -63,9 +86,17 @@ impl JobServer {
             launcher,
             clock: Box::new(|| Local::now().fixed_offset()),
             echo: false,
+            processes: Box::new(SystemProcesses),
             running: Vec::new(),
             blocked: BTreeSet::new(),
+            stuck: BTreeSet::new(),
         }
+    }
+
+    /// Replaces the process table, for tests.
+    pub fn processes(mut self, processes: impl Processes + 'static) -> Self {
+        self.processes = Box::new(processes);
+        self
     }
 
     /// Replaces the clock, for tests.
@@ -86,9 +117,8 @@ impl JobServer {
         self.running.iter().map(|job| job.base.clone()).collect()
     }
 
-    /// Prepares the root and writes the first lines of the log. It logs
-    /// each job file in `running/`, because this server does not recover
-    /// the jobs of an earlier server yet.
+    /// Prepares the root, writes the first line of the log, and recovers
+    /// the jobs in `running/` (section 7 of the plan).
     pub fn start_up(&mut self) -> io::Result<()> {
         self.root.create_dirs()?;
         self.log(&format!(
@@ -97,15 +127,7 @@ impl JobServer {
             self.root.path().display(),
             self.config.summary()
         ));
-        for files in self.root.scan(Folder::Running)? {
-            if files.has(Kind::Job) {
-                self.log(&format!(
-                    "{}: left in running/, because the server does not recover the jobs \
-                     of an earlier server yet",
-                    files.base
-                ));
-            }
-        }
+        self.check_running();
         Ok(())
     }
 
@@ -136,10 +158,11 @@ impl JobServer {
         self.log(&message);
     }
 
-    /// One tick: end the jobs that stopped, then start the due jobs while
-    /// fewer than `max_jobs_running` jobs run.
+    /// One tick: end the jobs that stopped, check `running/`, then start
+    /// the due jobs while fewer than `max_jobs_running` jobs run.
     pub fn tick(&mut self) {
         self.reap();
+        self.check_running();
         self.start_due();
     }
 
@@ -147,10 +170,18 @@ impl JobServer {
     fn reap(&mut self) {
         let mut index = 0;
         while index < self.running.len() {
-            match self.running[index].process.try_wait() {
+            let job = &mut self.running[index];
+            let ended = match &mut job.handle {
+                Handle::Child(process) => process.try_wait(),
+                Handle::Adopted(pid) => Ok((!self.processes.alive(*pid)).then_some(0)),
+            };
+            match ended {
                 Ok(Some(code)) => {
                     let job = self.running.remove(index);
-                    self.end(job, code);
+                    match job.handle {
+                        Handle::Child(_) => self.end(job, code),
+                        Handle::Adopted(pid) => self.end_adopted(job, pid),
+                    }
                 }
                 Ok(None) => index += 1,
                 Err(error) => {
@@ -162,6 +193,207 @@ impl JobServer {
                 }
             }
         }
+    }
+
+    /// Step 2 of the main loop: moves each file of a job to the folder of
+    /// its job file, and recovers each job file in `running/` that the
+    /// server does not know (section 3.7 of the plan).
+    fn check_running(&mut self) {
+        self.follow(Folder::Pending, Folder::Running);
+        self.follow(Folder::Running, Folder::Pending);
+        let jobs = match self.root.scan(Folder::Running) {
+            Ok(jobs) => jobs,
+            Err(error) => {
+                self.log_once("running/", &format!("cannot read running/: {error}"));
+                return;
+            }
+        };
+        self.stuck.remove("running/");
+        for files in jobs {
+            if files.has(Kind::Job) && !self.is_running(&files.base) {
+                self.recover(&files.base);
+            }
+        }
+    }
+
+    /// Moves each file in `from` whose job file is in `to` to `to`. A file
+    /// that `to` already has stays, and the log names it once.
+    fn follow(&mut self, to: Folder, from: Folder) {
+        let Ok(jobs) = self.root.scan(to) else {
+            // `check_running` reports a folder that does not read.
+            return;
+        };
+        for files in jobs.iter().filter(|files| files.has(Kind::Job)) {
+            let base = &files.base;
+            // With a job file in both folders, the files have no one
+            // folder to follow.
+            if self.root.dir(from).join(Kind::Job.file_name(base)).exists() {
+                continue;
+            }
+            for kind in Kind::MOVE_ORDER {
+                let name = kind.file_name(base);
+                let source = self.root.dir(from).join(&name);
+                if kind == Kind::Job || !source.exists() {
+                    continue;
+                }
+                let target = self.root.dir(to).join(&name);
+                let key = format!("{}/{name}", from.name());
+                if target.exists() {
+                    self.log_once(
+                        &key,
+                        &format!("{base}: {key} stays, because {}/{name} exists", to.name()),
+                    );
+                    continue;
+                }
+                match fs::rename(&source, &target) {
+                    Ok(()) => self.log(&format!(
+                        "{base}: moved {key} to {}/, the folder of its job file",
+                        to.name()
+                    )),
+                    Err(error) => {
+                        self.log_once(&key, &format!("{base}: cannot move {key}: {error}"))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the job `base` is a job that the server started or adopted.
+    fn is_running(&self, base: &str) -> bool {
+        self.running.iter().any(|job| job.base == base)
+    }
+
+    /// Recovers the job file `running/<base>.md` that the server does not
+    /// know (section 7 of the plan).
+    fn recover(&mut self, base: &str) {
+        let running = self.root.dir(Folder::Running);
+        let status_path = running.join(Kind::Status.file_name(base));
+        let mut status = match status_path.exists() {
+            false => JobStatus::new(base),
+            true => match JobStatus::read(&status_path) {
+                Ok(status) => status,
+                // The server does not know whether the job ended, so it
+                // leaves the job, and does not start it twice.
+                Err(error) => {
+                    self.log_once(
+                        &format!("{base}.status"),
+                        &format!("{base}: {error}, so the job stays in running/"),
+                    );
+                    return;
+                }
+            },
+        };
+        self.stuck.remove(&format!("{base}.status"));
+        status.id = base.to_string();
+
+        // 1. Finish a move to an ended folder.
+        if let Some(ended) = status.ended_at {
+            let folder = match status.exit_code {
+                Some(0) => Folder::Done,
+                _ => Folder::Failed,
+            };
+            self.move_ended(
+                base,
+                folder,
+                ended,
+                "the job ended before the server stopped",
+            );
+            return;
+        }
+
+        // 2. The cancel comes in phase 4.
+        // 3 to 5. Find the PID, and adopt the process if it is the job.
+        let pid_file = fs::read_to_string(running.join(Kind::Pid.file_name(base)))
+            .ok()
+            .and_then(|text| text.trim().parse().ok());
+        let run = recover::newest_run(&self.root.runs_dir().join(base), status.started_at);
+        let job_name = format!("{}/{}", Folder::Running.name(), Kind::Job.file_name(base));
+        match recover::examine(pid_file, run, self.processes.as_ref(), &job_name) {
+            Found::Adopt(pid) => self.adopt(base, status, pid, pid_file.is_none()),
+            // 6. The job ended while no server ran.
+            Found::Succeeded { pid, run } => {
+                add_run(&mut status, &run);
+                status.pid = pid.or(status.pid);
+                status.ended_at = Some(run.ended_at.unwrap_or_else(|| (self.clock)()));
+                let line = format!(
+                    "the job succeeded while no server ran, {}",
+                    recover::gone(pid)
+                );
+                self.finish(base, status, Folder::Done, &line);
+            }
+            // 7 and 8. The job failed or was lost.
+            Found::Lost { pid, run } => {
+                if let Some(run) = &run {
+                    add_run(&mut status, run);
+                }
+                self.restart(base, status, pid);
+            }
+        }
+    }
+
+    /// Adopts the running process `pid` of the job `base`.
+    fn adopt(&mut self, base: &str, mut status: JobStatus, pid: u32, write_pid: bool) {
+        status.pid = Some(pid);
+        if write_pid {
+            let path = self
+                .root
+                .dir(Folder::Running)
+                .join(Kind::Pid.file_name(base));
+            let written = write_atomic(&path, format!("{pid}\n").as_bytes());
+            self.report(base, &path, written);
+        }
+        self.write_status(base, &status);
+        self.log(&format!("{base}: adopted, PID {pid}"));
+        self.running.push(RunningJob {
+            base: base.to_string(),
+            handle: Handle::Adopted(pid),
+            status,
+        });
+    }
+
+    /// Starts a lost job again, if `ignore_failed_job` is false and the job
+    /// has a restart left. Else, the job goes to `failed/`.
+    fn restart(&mut self, base: &str, mut status: JobStatus, pid: Option<u32>) {
+        let gone = recover::gone(pid);
+        status.pid = pid.or(status.pid);
+        if self.config.ignore_failed_job {
+            status.ended_at = Some((self.clock)());
+            let line = format!("not restarted (--ignore-failed-jobs), {gone}");
+            self.finish(base, status, Folder::Failed, &line);
+            return;
+        }
+        let schedule = self.read_schedule(base);
+        let max = schedule.max_restarts;
+        if status.starts > max {
+            status.ended_at = Some((self.clock)());
+            let line = format!("not restarted, {gone}, and the job used its {max} restarts");
+            self.finish(base, status, Folder::Failed, &line);
+            return;
+        }
+        let line = format!("restart {} of {max}, {gone}", status.starts.max(1));
+        self.append_log(base, &self.root.dir(Folder::Running), &line);
+        self.log(&format!("{base}: {line}"));
+        self.launch(base, status, schedule, None);
+    }
+
+    /// The schedule file of the job `base` in `running/`. A job without a
+    /// schedule file, or with one that does not read, gets the defaults,
+    /// and the log names the error.
+    fn read_schedule(&mut self, base: &str) -> Schedule {
+        let path = self
+            .root
+            .dir(Folder::Running)
+            .join(Kind::Schedule.file_name(base));
+        let read = fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| Schedule::parse(&text));
+        read.unwrap_or_else(|error| {
+            self.log(&format!(
+                "{base}: cannot read {}: {error}, so the job gets the defaults",
+                path.display()
+            ));
+            Schedule::new(At::Now)
+        })
     }
 
     /// The pending jobs that can start, in the order of their trigger
@@ -198,7 +430,11 @@ impl JobServer {
             {
                 break;
             }
-            self.start(entry);
+            // A job file that you moved back to `pending/` while its
+            // process runs waits until the process ends.
+            if !self.is_running(&entry.base) {
+                self.start(entry);
+            }
         }
     }
 
@@ -215,24 +451,39 @@ impl JobServer {
             return;
         }
         self.blocked.remove(&base);
-        let now = (self.clock)();
-        let running = self.root.dir(Folder::Running);
         let mut status = entry.status.unwrap_or_else(|| JobStatus::new(&base));
         status.id = base.clone();
-        status.trigger_at = entry.trigger;
-        status.started_at = Some(now);
-        status.ended_at = None;
-        status.exit_code = None;
-        status.pid = None;
-        status.starts += 1;
-        status.state_dir = Some(format!("runs/{base}"));
-
         // The scan read the schedule file, and `queue` keeps only the jobs
         // whose schedule file reads.
         let schedule = entry
             .schedule
             .clone()
             .unwrap_or_else(|| Schedule::new(At::Now));
+        self.launch(&base, status, schedule, entry.trigger);
+    }
+
+    /// Starts the job `base`, whose files are in `running/` (section 6.2
+    /// of the plan, from step 2). A restart keeps `trigger_at` with
+    /// `trigger` `None`.
+    fn launch(
+        &mut self,
+        base: &str,
+        mut status: JobStatus,
+        schedule: Schedule,
+        trigger: Option<DateTime<FixedOffset>>,
+    ) {
+        let base = base.to_string();
+        let now = (self.clock)();
+        let running = self.root.dir(Folder::Running);
+        if trigger.is_some() {
+            status.trigger_at = trigger;
+        }
+        status.started_at = Some(now);
+        status.ended_at = None;
+        status.exit_code = None;
+        status.pid = None;
+        status.starts += 1;
+        status.state_dir = Some(format!("runs/{base}"));
         status.workdir = schedule
             .workdir
             .as_ref()
@@ -256,7 +507,7 @@ impl JobServer {
                 self.log(&format!("{base}: started, PID {pid}"));
                 self.running.push(RunningJob {
                     base,
-                    process,
+                    handle: Handle::Child(process),
                     status,
                 });
             }
@@ -275,27 +526,52 @@ impl JobServer {
     /// Ends a job whose process stopped with `code` (section 6.3 of the
     /// plan).
     fn end(&mut self, job: RunningJob, code: i32) {
+        let pid = job.handle.pid();
         let RunningJob {
             base, mut status, ..
         } = job;
         let now = (self.clock)();
         status.exit_code = Some(code);
         status.ended_at = Some(now);
-        if let Some(pid) = status.pid {
-            for id in self.run_ids(&base, pid) {
-                if !status.run_ids.contains(&id) {
-                    status.run_ids.push(id);
-                }
-            }
-        }
-        let took = status.started_at.map_or("-".to_string(), |started| {
-            format_span((now - started).num_seconds())
-        });
+        self.add_run_ids(&base, pid, &mut status);
+        let took = took(&status, now);
         let folder = match code {
             0 => Folder::Done,
             _ => Folder::Failed,
         };
         self.finish(&base, status, folder, &format!("exit {code} after {took}"));
+    }
+
+    /// Ends an adopted job whose process `pid` stopped. The server is not
+    /// its parent, so the status of the newest run decides: `succeeded`
+    /// goes to `done/`, each other status to `failed/`.
+    fn end_adopted(&mut self, job: RunningJob, pid: u32) {
+        let RunningJob {
+            base, mut status, ..
+        } = job;
+        let now = (self.clock)();
+        status.ended_at = Some(now);
+        self.add_run_ids(&base, pid, &mut status);
+        let run = recover::newest_run(&self.root.runs_dir().join(&base), status.started_at);
+        let state = run.as_ref().map_or("missing", |run| run.status.as_str());
+        let folder = match state {
+            recover::SUCCEEDED => Folder::Done,
+            _ => Folder::Failed,
+        };
+        let line = format!(
+            "the adopted process {pid} ended after {}, state {state}",
+            took(&status, now)
+        );
+        self.finish(&base, status, folder, &line);
+    }
+
+    /// Adds the run IDs of the process `pid` of the job to its status.
+    fn add_run_ids(&self, base: &str, pid: u32, status: &mut JobStatus) {
+        for id in self.run_ids(base, pid) {
+            if !status.run_ids.contains(&id) {
+                status.run_ids.push(id);
+            }
+        }
     }
 
     /// The run IDs in `runs/<base>/` of the process `pid`. A run ID is
@@ -315,37 +591,100 @@ impl JobServer {
 
     /// Writes the status file of an ended job, appends `line` to its log,
     /// deletes its `.pid` file, and moves the job from `running/` to
-    /// `folder`, with the end date in its name.
+    /// `folder`, with the end date in its name. If the job file is no
+    /// longer in `running/`, the job stays where it is (section 3.7 of the
+    /// plan).
     fn finish(&mut self, base: &str, status: JobStatus, folder: Folder, line: &str) {
         let running = self.root.dir(Folder::Running);
+        if !running.join(Kind::Job.file_name(base)).exists() {
+            self.finish_elsewhere(base, &status, line);
+            return;
+        }
         self.write_status(base, &status);
-        let log_path = running.join(Kind::Log.file_name(base));
+        self.append_log(base, &running, line);
+        let ended = status.ended_at.unwrap_or_else(|| (self.clock)());
+        self.move_ended(base, folder, ended, line);
+    }
+
+    /// Ends a job whose job file you moved out of `running/` while it ran.
+    /// The server writes the status file and the log next to the job file,
+    /// if they are there, deletes the `.pid` file, and moves nothing.
+    fn finish_elsewhere(&mut self, base: &str, status: &JobStatus, line: &str) {
+        self.delete_pid(base, Folder::Running);
+        let job_name = Kind::Job.file_name(base);
+        let folder = Folder::ALL
+            .into_iter()
+            .find(|folder| self.root.dir(*folder).join(&job_name).exists());
+        let Some(folder) = folder else {
+            self.log(&format!(
+                "{base}: {line}, but its job file is gone, so the server moves nothing"
+            ));
+            return;
+        };
+        let dir = self.root.dir(folder);
+        let status_path = dir.join(Kind::Status.file_name(base));
+        if status_path.exists() {
+            let written = status.write(&status_path);
+            self.report(base, &status_path, written);
+        }
+        if dir.join(Kind::Log.file_name(base)).exists() {
+            self.append_log(base, &dir, line);
+        }
+        self.delete_pid(base, folder);
+        self.log(&format!(
+            "{base}: {line}, but its job file is in {}/, so the server moves nothing",
+            folder.name()
+        ));
+    }
+
+    /// Deletes the `.pid` file of the job `base` in `running/`, and moves
+    /// the job to `folder`, with the date of `ended` in its name. If the
+    /// move fails, the log names the error once, because recovery tries
+    /// the move again at each tick.
+    fn move_ended(&mut self, base: &str, folder: Folder, ended: DateTime<FixedOffset>, line: &str) {
+        self.delete_pid(base, Folder::Running);
+        let date = ended.with_timezone(&Local).date_naive();
+        let new_base = self.root.free_ended_base(folder, date, base);
+        match self.root.move_job(Folder::Running, base, folder, &new_base) {
+            Ok(()) => {
+                self.stuck.remove(base);
+                self.log(&format!(
+                    "{base}: {line}, moved to {}/{}",
+                    folder.name(),
+                    Kind::Job.file_name(&new_base)
+                ));
+            }
+            Err(error) => self.log_once(
+                base,
+                &format!(
+                    "{base}: {line}, but cannot move it to {}/: {error}",
+                    folder.name()
+                ),
+            ),
+        }
+    }
+
+    /// Appends `line`, after [`LOG_PREFIX`], to the log of the job `base`
+    /// in `dir`.
+    fn append_log(&self, base: &str, dir: &Path, line: &str) {
+        let log_path = dir.join(Kind::Log.file_name(base));
         let appended = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&log_path)
             .and_then(|mut log| writeln!(log, "{LOG_PREFIX}{line}"));
         self.report(base, &log_path, appended);
-        let pid_path = running.join(Kind::Pid.file_name(base));
+    }
+
+    /// Deletes the `.pid` file of the job `base` in `folder`, if it is
+    /// there.
+    fn delete_pid(&self, base: &str, folder: Folder) {
+        let pid_path = self.root.dir(folder).join(Kind::Pid.file_name(base));
         let deleted = fs::remove_file(&pid_path).or_else(|error| match error.kind() {
             ErrorKind::NotFound => Ok(()),
             _ => Err(error),
         });
         self.report(base, &pid_path, deleted);
-        let ended = status.ended_at.unwrap_or_else(|| (self.clock)());
-        let date = ended.with_timezone(&Local).date_naive();
-        let new_base = self.root.free_ended_base(folder, date, base);
-        match self.root.move_job(Folder::Running, base, folder, &new_base) {
-            Ok(()) => self.log(&format!(
-                "{base}: {line}, moved to {}/{}",
-                folder.name(),
-                Kind::Job.file_name(&new_base)
-            )),
-            Err(error) => self.log(&format!(
-                "{base}: {line}, but cannot move it to {}/: {error}",
-                folder.name()
-            )),
-        }
     }
 
     /// Writes the status file of the job `base` in `running/`.
@@ -369,6 +708,14 @@ impl JobServer {
         }
     }
 
+    /// Logs `message` once for `key`, until the key is removed from
+    /// `stuck`.
+    fn log_once(&mut self, key: &str, message: &str) {
+        if self.stuck.insert(key.to_string()) {
+            self.log(message);
+        }
+    }
+
     /// Appends one line with the time to `jobserver.log`, and prints it
     /// with [`JobServer::echo`].
     fn log(&self, message: &str) {
@@ -387,6 +734,21 @@ impl JobServer {
         if let Err(error) = written {
             eprintln!("warning: cannot write {}: {error}", path.display());
         }
+    }
+}
+
+/// The time from the start of the job to `now`, as `3m02s`, or `-`
+/// without a start.
+fn took(status: &JobStatus, now: DateTime<FixedOffset>) -> String {
+    status.started_at.map_or("-".to_string(), |started| {
+        format_span((now - started).num_seconds())
+    })
+}
+
+/// Adds the ID of `run` to the run IDs of `status`.
+fn add_run(status: &mut JobStatus, run: &RunInfo) {
+    if !status.run_ids.contains(&run.id) {
+        status.run_ids.push(run.id.clone());
     }
 }
 

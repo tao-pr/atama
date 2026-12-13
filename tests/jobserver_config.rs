@@ -29,6 +29,11 @@ fn reads_each_key() {
     let config = ServerConfig::parse("poll: 5s\nmax_jobs_running: 3\n").unwrap();
     assert_eq!(config.poll, Duration::from_secs(5));
     assert_eq!(config.max_jobs_running, 3);
+    assert!(!config.ignore_failed_job);
+    let config = ServerConfig::parse("ignore_failed_job: true").unwrap();
+    assert!(config.ignore_failed_job);
+    let config = ServerConfig::parse("ignore_failed_job: false").unwrap();
+    assert!(!config.ignore_failed_job);
 }
 
 #[test]
@@ -42,6 +47,10 @@ fn fails_on_an_invalid_line() {
         (
             "max_jobs_running: 0",
             "line 1: `max_jobs_running: 0` is not a whole number greater than 0",
+        ),
+        (
+            "ignore_failed_job: yes",
+            "line 1: `ignore_failed_job: yes` is not `true` or `false`",
         ),
         (
             "\non_failed_job: retry",
@@ -107,9 +116,12 @@ fn durations_have_four_units() {
 #[test]
 fn summary_and_json_show_the_settings() {
     let config = ServerConfig::parse("poll: 1m\nmax_jobs_running: 2").unwrap();
-    assert_eq!(config.summary(), "poll 1m  max_jobs_running 2");
+    assert_eq!(
+        config.summary(),
+        "poll 1m  max_jobs_running 2  ignore_failed_job false"
+    );
     assert_eq!(
         config.to_json(),
-        serde_json::json!({"poll": "1m", "max_jobs_running": 2})
+        serde_json::json!({"poll": "1m", "max_jobs_running": 2, "ignore_failed_job": false})
     );
 }
