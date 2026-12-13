@@ -491,8 +491,10 @@ the job and `atama status`.
 ## Job server queue
 
 The job server runs jobs at a time that you set. The plan is in
-`plans/job-server-queue.md`. Now, only the queue exists: you can add jobs
-and list them. The server that starts the jobs comes in a later phase.
+`plans/job-server-queue.md`. Now, you can add jobs, list them, and run a
+server that starts each job at its time. The server does not yet recover
+the jobs of an earlier server, and it has no `cancel`, `ps` or `logs`.
+These come in later phases.
 
 The queue is a root directory. Its default is `~/.atama/jobserver`. To use
 another root, give `--root <dir>` or set `ATAMA_JOBSERVER_ROOT`. The root
@@ -547,6 +549,59 @@ atama jobserver list --limit 50   # 50 of each ended folder
 atama jobserver list --schedule   # Only the pending jobs
 atama jobserver list --json       # All jobs as JSON
 ```
+
+To run the server, run `atama jobserver start`. It runs in the
+foreground. To run it in the background, use `nohup`, `launchd` or
+`systemd`. Only one server can run for a root. A second server stops
+with the error `another job server runs with PID <pid> for <root>`.
+
+```sh
+# Run the server, with the settings of jobserver.conf
+atama jobserver start
+
+# Look at the queue every 5 seconds, and run up to 2 jobs at the same time
+atama jobserver start --poll 5s --max-jobs-running 2
+
+# Stop the server of the root (from another terminal)
+atama jobserver stop
+```
+
+The server looks at `pending/` every `poll`. It starts each due job, in
+the order of the trigger times, while fewer than `max_jobs_running` jobs
+run. A due job waits if the limit is reached. To start a job, the server
+moves its files to `running/`, and runs `atama run running/<id>.md` with
+`args:` of the schedule file:
+
+- The working directory is `workdir:` of the schedule file.
+- The log `running/<id>.log` gets stdout and stderr of the job.
+- `ATAMA_STATE_DIR` is `runs/<id>/` in the root, so
+  `ATAMA_STATE_DIR=<root>/runs/<id> atama status --tree` shows the job.
+- The job gets the environment variables of the server, with the API keys.
+
+When a job ends, the server appends `atama jobserver: exit <code> after
+<time>` to its log. It then moves the files of the job to `done/` (exit
+status 0) or `failed/`, with the end date in the names, as in
+`done/20261213-nightly-report.md`. The server writes its own log to
+`jobserver.log` in the root, and also prints it.
+
+At `SIGINT`, `SIGTERM` or `SIGHUP`, the server finishes its look at the
+queue and stops. The jobs that run go on, because each job runs in its
+own session. `atama jobserver stop` sends `SIGTERM` to the server, and
+waits until the server stops.
+
+The file `jobserver.conf` in the root holds the settings of the server.
+It is optional. Each line is `<key>: <value>`:
+
+```text
+# The time between two looks at pending/ (default 1s): s, m, h or d
+poll: 1s
+# The most jobs that run at the same time (default 1)
+max_jobs_running: 2
+```
+
+A flag of `start` replaces the value of the file. The server reads the
+file at its start. `atama jobserver list` shows the settings on its
+second line.
 
 ## Mock Server
 

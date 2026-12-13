@@ -51,10 +51,28 @@ struct JobserverArgs {
 
 #[derive(Subcommand, Debug)]
 enum JobserverCommand {
+    /// Run the job server in the foreground: start each pending job at its
+    /// trigger time
+    Start(StartArgs),
+    /// Stop the job server of the root. The jobs that run go on
+    Stop,
     /// Put a job into the queue, and print its job ID
     Submit(SubmitArgs),
     /// List the jobs of the queue: running, pending, done, failed and cancelled
     List(ListArgs),
+}
+
+#[derive(Args, Debug)]
+struct StartArgs {
+    /// The time between two looks at the queue, as in 1s or 1m. Replaces
+    /// `poll` of jobserver.conf
+    #[arg(long)]
+    poll: Option<String>,
+
+    /// The most jobs that run at the same time. Replaces `max_jobs_running`
+    /// of jobserver.conf
+    #[arg(long)]
+    max_jobs_running: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -287,6 +305,23 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
     };
     let now = chrono::Local::now().fixed_offset();
     match args.command {
+        JobserverCommand::Start(args) => match jobserver_start(root, &args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                print_error(&err);
+                ExitCode::FAILURE
+            }
+        },
+        JobserverCommand::Stop => match jobserver_stop(&root) {
+            Ok(pid) => {
+                println!("the job server with PID {pid} stopped");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                print_error(&err);
+                ExitCode::FAILURE
+            }
+        },
         JobserverCommand::Submit(args) => {
             let workdir = args.workdir.unwrap_or_else(|| PathBuf::from("."));
             match jobserver::submit::submit(&root, &args.job_file, &args.at, &workdir, now) {
@@ -327,4 +362,56 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// Runs the job server of `root` until a signal stops it.
+#[cfg(unix)]
+fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
+    use jobserver::launch::ProcessLauncher;
+    use jobserver::lock::{LOCK_WAIT, ServerLock};
+    use jobserver::server::{JobServer, install_stop_handler};
+
+    let now = chrono::Local::now().fixed_offset();
+    std::fs::create_dir_all(root.path())
+        .map_err(|err| format!("cannot make {}: {err}", root.path().display()))?;
+    let lock = ServerLock::acquire(&root, now, LOCK_WAIT)?;
+    let mut config = jobserver::ServerConfig::read(&root)?;
+    if let Some(poll) = &args.poll {
+        config
+            .set("poll", poll)
+            .map_err(|err| format!("--poll: {err}"))?;
+    }
+    if let Some(max) = &args.max_jobs_running {
+        config
+            .set("max_jobs_running", max)
+            .map_err(|err| format!("--max-jobs-running: {err}"))?;
+    }
+    let stop = install_stop_handler();
+    let launcher = ProcessLauncher::current();
+    let mut server = JobServer::new(root, config, Box::new(launcher)).echo(true);
+    server
+        .start_up()
+        .map_err(|err| format!("cannot prepare the root: {err}"))?;
+    server.run(stop);
+    drop(lock);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn jobserver_start(_root: Root, _args: &StartArgs) -> Result<(), String> {
+    Err("the job server runs only on Unix".to_string())
+}
+
+/// The longest time that `stop` waits for the server to stop.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Stops the server of `root`, and returns its PID.
+#[cfg(unix)]
+fn jobserver_stop(root: &Root) -> Result<u32, String> {
+    jobserver::lock::stop(root, STOP_WAIT, jobserver::lock::terminate)
+}
+
+#[cfg(not(unix))]
+fn jobserver_stop(_root: &Root) -> Result<u32, String> {
+    Err("the job server runs only on Unix".to_string())
 }

@@ -1180,3 +1180,210 @@ fn jobserver_prints_the_warnings_of_the_job() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("effort=high"), "{stderr}");
 }
+
+/// A job server in a child process, stopped and reaped at the end of the
+/// test.
+#[cfg(unix)]
+struct ServerProcess(std::process::Child);
+
+#[cfg(unix)]
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `atama jobserver start` for `root` in the background.
+#[cfg(unix)]
+fn start_server(root: &str, args: &[&str]) -> ServerProcess {
+    let child = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .args(["jobserver", "--root", root, "start"])
+        .args(args)
+        .env_remove("ATAMA_JOBSERVER_ROOT")
+        .env("ATAMA_STATE_DIR", shared_state_dir())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    ServerProcess(child)
+}
+
+/// Waits until `check` is true, for at most 20 seconds.
+#[cfg(unix)]
+fn wait_until(what: &str, check: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if check() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("timed out: {what}");
+}
+
+/// The names of the files in `dir`.
+#[cfg(unix)]
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_runs_the_queue_until_stop() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-run",
+        "# Quick job\n\n## Step\n\n- actions:\n  - bash echo hello\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    let mut server = start_server(&root, &["--poll", "1s"]);
+
+    wait_until("the job is done", || {
+        names(&root_dir.join("done"))
+            .iter()
+            .any(|name| name.ends_with("-quick-job.status.json"))
+    });
+
+    // A second server does not start while the first one runs.
+    let output = run_jobserver(&["--root", &root, "start"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!("another job server runs with PID {}", server.0.id());
+    assert!(stderr.contains(&expected), "{stderr}");
+
+    let output = run_jobserver(&["--root", &root, "list"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(&format!("running  PID {}", server.0.id())),
+        "{text}"
+    );
+    assert!(
+        text.contains("settings    poll 1s  max_jobs_running 1"),
+        "{text}"
+    );
+    assert!(text.contains("DONE  ID         ENDED"), "{text}");
+
+    let output = run_jobserver(&["--root", &root, "stop"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout,
+        format!("the job server with PID {} stopped\n", server.0.id())
+    );
+    assert!(server.0.wait().unwrap().success());
+
+    let log = fs::read_to_string(root_dir.join("jobserver.log")).unwrap();
+    assert!(log.contains("quick-job: exit 0 after"), "{log}");
+    assert!(log.ends_with("job server stopped\n"), "{log}");
+    let done = root_dir.join("done");
+    let job_log = names(&done)
+        .into_iter()
+        .find(|n| n.ends_with(".log"))
+        .unwrap();
+    let job_log = fs::read_to_string(done.join(job_log)).unwrap();
+    assert!(job_log.contains("| hello"), "{job_log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_a_job_does_not_keep_the_lock_of_a_killed_server() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-kill",
+        "# Slow job\n\n## Step\n\n- actions:\n  - bash sleep 30\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    let mut first = start_server(&root, &[]);
+    let pid_file = root_dir.join("running/slow-job.pid");
+    wait_until("the job runs", || pid_file.exists());
+    let job_pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    first.0.kill().unwrap();
+    first.0.wait().unwrap();
+    let second = start_server(&root, &[]);
+    let started = format!("job server started, PID {}", second.0.id());
+    wait_until("the second server starts", || {
+        fs::read_to_string(root_dir.join("jobserver.log")).is_ok_and(|log| log.contains(&started))
+    });
+
+    assert!(
+        atama::progress::process_alive(job_pid as u32),
+        "the job still runs"
+    );
+    let log = fs::read_to_string(root_dir.join("jobserver.log")).unwrap();
+    assert!(log.contains("slow-job: left in running/"), "{log}");
+    // The job runs in its own session, so its PID is its process group.
+    // SAFETY: `kill` only sends a signal.
+    unsafe { libc::kill(-job_pid, libc::SIGKILL) };
+    let output = run_jobserver(&["--root", &root, "stop"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_stop_and_start_fail_with_a_clear_error() {
+    let dir =
+        std::env::temp_dir().join(format!("atama-cli-jobserver-errors-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let root = dir.display().to_string();
+
+    let output = run_jobserver(&["--root", &root, "stop"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no job server runs for"), "{stderr}");
+
+    let output = run_jobserver(&["--root", &root, "start", "--poll", "0s"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--poll: `poll: 0s` is not a duration"),
+        "{stderr}"
+    );
+
+    let output = run_jobserver(&["--root", &root, "start", "--max-jobs-running", "0"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--max-jobs-running: "), "{stderr}");
+
+    fs::write(dir.join("jobserver.conf"), "every: 1d\n").unwrap();
+    let output = run_jobserver(&["--root", &root, "start"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown key `every`"), "{stderr}");
+
+    // A file in place of a folder of the root.
+    fs::remove_file(dir.join("jobserver.conf")).unwrap();
+    fs::write(dir.join("pending"), "not a folder").unwrap();
+    let output = run_jobserver(&["--root", &root, "start"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot prepare the root"), "{stderr}");
+
+    // A file in place of the root.
+    let file = dir.join("pending").display().to_string();
+    let output = run_jobserver(&["--root", &file, "start"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot make"), "{stderr}");
+}

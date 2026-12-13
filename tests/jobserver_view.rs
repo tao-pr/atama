@@ -442,3 +442,38 @@ fn format_span_uses_two_units() {
     assert_eq!(format_span(85_560), "23h46m");
     assert_eq!(format_span(190_800), "2d05h");
 }
+
+#[test]
+fn list_shows_the_settings_of_jobserver_conf() {
+    let root = temp_root("settings");
+    let listing = collect(&root, alive).unwrap();
+    let text = render(&listing, now(), 10, false);
+    assert!(
+        text.lines().nth(1) == Some("settings    poll 1s  max_jobs_running 1"),
+        "{text}"
+    );
+    assert_eq!(listing.to_json(now(), 10, false)["settings"]["poll"], "1s");
+
+    fs::write(
+        root.path().join("jobserver.conf"),
+        "poll: 2m\nmax_jobs_running: 3\n",
+    )
+    .unwrap();
+    let text = render(&collect(&root, alive).unwrap(), now(), 10, false);
+    assert!(
+        text.contains("settings    poll 2m  max_jobs_running 3\n"),
+        "{text}"
+    );
+
+    fs::write(root.path().join("jobserver.conf"), "poll: never\n").unwrap();
+    let listing = collect(&root, alive).unwrap();
+    let text = render(&listing, now(), 10, false);
+    assert!(text.contains("settings    error: "), "{text}");
+    let json = listing.to_json(now(), 10, false);
+    assert!(
+        json["settings"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("`poll: never`")
+    );
+}

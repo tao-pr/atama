@@ -1,0 +1,158 @@
+//! The settings of the server, `{root}/jobserver.conf` (section 3.6 of the
+//! plan).
+//!
+//! Each line is `<key>: <value>`, as in the schedule file. Phase 2 has the
+//! keys `poll` and `max_jobs_running`. The other keys of the plan come with
+//! their phases, so the server fails on them now.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::root::Root;
+
+/// The name of the file of the settings in the root.
+pub const CONFIG_FILE: &str = "jobserver.conf";
+
+/// The default of `poll`.
+pub const DEFAULT_POLL: Duration = Duration::from_secs(1);
+
+/// The default of `max_jobs_running`.
+pub const DEFAULT_MAX_JOBS_RUNNING: usize = 1;
+
+/// The settings of the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerConfig {
+    /// `poll`: the time between two ticks.
+    pub poll: Duration,
+    /// `max_jobs_running`: the most jobs that run at the same time.
+    pub max_jobs_running: usize,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        ServerConfig {
+            poll: DEFAULT_POLL,
+            max_jobs_running: DEFAULT_MAX_JOBS_RUNNING,
+        }
+    }
+}
+
+impl ServerConfig {
+    /// Reads the text of `jobserver.conf`. A key that the text does not set
+    /// has its default. An error names the line, as in `line 2: ...`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut config = ServerConfig::default();
+        let mut seen = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let error = |message: String| format!("line {}: {message}", index + 1);
+            let Some((key, value)) = line.split_once(':') else {
+                return Err(error(format!("expected `<key>: <value>`, found `{line}`")));
+            };
+            let (key, value) = (key.trim(), value.trim());
+            if seen.contains(&key) {
+                return Err(error(format!("`{key}` is set twice")));
+            }
+            config.set(key, value).map_err(error)?;
+            seen.push(key);
+        }
+        Ok(config)
+    }
+
+    /// Reads `jobserver.conf` of `root`. Without the file, each key has its
+    /// default.
+    pub fn read(root: &Root) -> Result<Self, String> {
+        let path = root.path().join(CONFIG_FILE);
+        match fs::read_to_string(&path) {
+            Ok(text) => ServerConfig::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(ServerConfig::default()),
+            Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+        }
+    }
+
+    /// Sets the key `key` to `value`, as a line of the file or a flag of
+    /// `start` does.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        match key {
+            "poll" => self.poll = parse_duration(key, value)?,
+            "max_jobs_running" => {
+                self.max_jobs_running =
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|count| *count > 0)
+                        .ok_or_else(|| {
+                            format!(
+                                "`max_jobs_running: {value}` is not a whole number greater than 0"
+                            )
+                        })?;
+            }
+            _ => {
+                return Err(format!(
+                    "unknown key `{key}`, expected `poll` or `max_jobs_running`"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The settings as `key value` pairs, for the line of `list`.
+    pub fn summary(&self) -> String {
+        format!(
+            "poll {}  max_jobs_running {}",
+            format_duration(self.poll),
+            self.max_jobs_running
+        )
+    }
+
+    /// The settings as a JSON object.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "poll": format_duration(self.poll),
+            "max_jobs_running": self.max_jobs_running,
+        })
+    }
+}
+
+/// Reads a duration of the key `key`: a positive whole number and a unit,
+/// `s`, `m`, `h` or `d`, as in `90s` or `30d`.
+pub fn parse_duration(key: &str, value: &str) -> Result<Duration, String> {
+    let invalid = || {
+        format!(
+            "`{key}: {value}` is not a duration, expected a positive number and a unit \
+             as in `90s`, `20m`, `1h` or `30d`"
+        )
+    };
+    let unit = value.chars().last().ok_or_else(invalid)?;
+    let seconds = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        _ => return Err(invalid()),
+    };
+    let count: u64 = value[..value.len() - 1]
+        .parse()
+        .ok()
+        .filter(|count| *count > 0)
+        .ok_or_else(invalid)?;
+    Ok(Duration::from_secs(count * seconds))
+}
+
+/// Writes a duration in the largest unit that has no rest, as in `30d`,
+/// `1h`, `20m` or `90s`. [`parse_duration`] reads it back.
+pub fn format_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60)] {
+        if seconds > 0 && seconds.is_multiple_of(size) {
+            return format!("{}{unit}", seconds / size);
+        }
+    }
+    format!("{seconds}s")
+}

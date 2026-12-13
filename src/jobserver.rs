@@ -3,16 +3,27 @@
 //! `plans/job-server-queue.md` has the plan. Phase 1 is the queue without
 //! a server: the layout of the root ([`root`]), the schedule file
 //! ([`schedule`]), the status file ([`status`]), `atama jobserver submit`
-//! ([`submit`]) and `atama jobserver list` ([`view`]).
+//! ([`submit`]) and `atama jobserver list` ([`view`]). Phase 2 is the
+//! server: its settings ([`config`]), its lock ([`lock`]), the start of a
+//! job ([`launch`]) and the main loop ([`server`]). The server uses
+//! `flock`, `setsid` and signals, so it is for Unix only.
 
+pub mod config;
+#[cfg(unix)]
+pub mod launch;
+#[cfg(unix)]
+pub mod lock;
 pub mod root;
 pub mod schedule;
+#[cfg(unix)]
+pub mod server;
 pub mod status;
 pub mod submit;
 pub mod view;
 
 use std::path::PathBuf;
 
+pub use config::ServerConfig;
 pub use root::{Folder, JobFiles, Kind, Root, job_id};
 pub use schedule::{At, Schedule};
 pub use status::JobStatus;

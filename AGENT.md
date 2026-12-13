@@ -819,8 +819,11 @@ in `tests/status_tree.rs`. Tests of the subcommands are in `tests/cli.rs`. Each 
 `plans/job-server-queue.md` has the plan of the job server, in six
 phases, and `plans/job-server-queue-diagrams.html` has its diagrams.
 Phase 1 is done: the root, the schedule file, `atama jobserver submit`
-and `atama jobserver list`. The server loop, the lock, the recovery,
-`ps`, `logs`, `cancel` and `jobserver.conf` come in later phases.
+and `atama jobserver list`. Phase 2 is done: `jobserver.conf`, the lock,
+the launcher, the main loop, `atama jobserver start` and `stop`. The
+recovery, `on_failed_job`, `cancel`, `ps`, `logs` and the cleanup come in
+later phases. `lock.rs`, `launch.rs` and `server.rs` are for Unix only
+(`#[cfg(unix)]`).
 
 The code is in `src/jobserver.rs` and `src/jobserver/`:
 
@@ -841,6 +844,32 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   `src/parser.rs`.
 - `status.rs` has `JobStatus`, the status file `<id>.status.json`. A
   missing field reads as `None` or its default.
+- `config.rs` has `ServerConfig`, the settings of `jobserver.conf`. Phase
+  2 has only `poll` and `max_jobs_running`, so another key of the plan is
+  an unknown key now. `ServerConfig::set` applies a flag of `start`. Its
+  `parse_duration` also reads `d`. `parse_duration` of `agent_options.rs`
+  does not change, so `max_time=` still has no `d`.
+- `lock.rs` has `ServerLock`, an exclusive `flock` on `jobserver.lock`
+  with the PID and the start time. `std::fs` opens the file with
+  close-on-exec, so a job does not keep the lock. `holder` gives the PID
+  of the server only if a process holds the lock. `stop` calls a signal
+  function (`terminate` in `main`) and waits for the lock.
+- `launch.rs` has the `Launcher` and `JobProcess` traits, and
+  `ProcessLauncher`, which starts `<exe> run <job file> <args>` in
+  `workdir`, with the log as stdout and stderr, `ATAMA_STATE_DIR`, and
+  `setsid` in `pre_exec`. `exit_code` gives 128 and the signal for a
+  process that a signal stopped.
+- `server.rs` has `JobServer`. `start_up` makes the folders, and logs each
+  job file of `running/`, because the server does not recover them yet.
+  `tick` reaps the jobs that ended (`try_wait`), and starts the due jobs
+  of `pending/` while fewer than `max_jobs_running` run. `run` calls `tick`
+  every `poll` until the stop flag of `install_stop_handler` is set. A job
+  that ends goes to `done/` or `failed/` with a dated name, after the
+  status file, the `exit` line of the log and the deletion of the `.pid`
+  file. `run_ids` reads the run directories of the PID of the job in
+  `runs/<id>/`. Each error of a file goes to the log of the server
+  (`report`), and the job goes on. The builder methods `clock` and `echo`
+  replace parts in tests.
 - `submit.rs` has `submit`. It parses the job, makes the ID with
   `Root::free_id`, writes the job file with `write_new`, and writes the
   schedule file last.
@@ -850,14 +879,19 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   without a job file is an orphan, unless its job file is in the other of
   `pending/` and `running/`.
 
-`main` has `Command::Jobserver` with `JobserverCommand::Submit` and
-`JobserverCommand::List`. The settings line of `list` comes with
-`jobserver.conf` in phase 2.
+`main` has `Command::Jobserver` with `JobserverCommand::Start`, `Stop`,
+`Submit` and `List`. `list` shows the settings on its second line
+(`Listing::settings`).
 
 Tests are in `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`,
 `tests/jobserver_status.rs`, `tests/jobserver_submit.rs` and
-`tests/jobserver_view.rs`, each with its own temporary root. Tests of the
-subcommands are in `tests/cli.rs`. They give `--root` or
+`tests/jobserver_view.rs`, `tests/jobserver_config.rs`,
+`tests/jobserver_lock.rs` and `tests/jobserver.rs`, each with its own
+temporary root. `tests/jobserver.rs` runs the loop with a fake launcher
+and a fake clock, and runs `ProcessLauncher` with the `atama` binary of
+the build. Tests of the subcommands are in `tests/cli.rs`. They also run
+a real server, and kill one with `SIGKILL` to make sure that a job does
+not keep the lock. They give `--root` or
 `ATAMA_JOBSERVER_ROOT` to the child process, so no test writes to
 `~/.atama/jobserver`.
 

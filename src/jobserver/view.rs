@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, FixedOffset, Local};
 use serde_json::{Value, json};
 
+use super::config::ServerConfig;
 use super::root::{Folder, JobFiles, Kind, Root, job_id, name_matches};
 use super::schedule::Schedule;
 use super::status::JobStatus;
@@ -53,6 +54,8 @@ pub struct Entry {
     /// The modification time of the job file. It stands for the end time
     /// of an ended job without a status file.
     pub modified: Option<DateTime<FixedOffset>>,
+    /// The schedule file of a pending job, if it reads.
+    pub schedule: Option<Schedule>,
 }
 
 impl Entry {
@@ -110,6 +113,8 @@ impl Entry {
 pub struct Listing {
     pub root: PathBuf,
     pub server: Server,
+    /// The settings of `jobserver.conf`, or the error that it gives.
+    pub settings: Result<ServerConfig, String>,
     pub running: Vec<Entry>,
     /// The pending jobs that can start, in the order of their trigger
     /// times, and then the pending jobs with a problem, by ID.
@@ -167,6 +172,10 @@ impl Listing {
         json!({
             "root": self.root.display().to_string(),
             "server": server,
+            "settings": match &self.settings {
+                Ok(config) => config.to_json(),
+                Err(error) => json!({ "error": error }),
+            },
             "running": jobs(Folder::Running),
             "pending": jobs(Folder::Pending),
             "done": jobs(Folder::Done),
@@ -218,6 +227,7 @@ pub fn collect(root: &Root, alive: impl Fn(u32) -> bool) -> std::io::Result<List
     let mut listing = Listing {
         root: root.path().to_path_buf(),
         server: server_state(root, alive),
+        settings: ServerConfig::read(root),
         running: Vec::new(),
         pending: Vec::new(),
         done: Vec::new(),
@@ -271,7 +281,7 @@ fn modified(path: &Path) -> Option<DateTime<FixedOffset>> {
 }
 
 /// Reads the files of one job into an [`Entry`].
-fn read_entry(root: &Root, files: &JobFiles) -> Entry {
+pub(crate) fn read_entry(root: &Root, files: &JobFiles) -> Entry {
     let job_path = files.path(root, Kind::Job);
     let mut problems = Vec::new();
     let title = match fs::read_to_string(&job_path)
@@ -295,6 +305,7 @@ fn read_entry(root: &Root, files: &JobFiles) -> Entry {
         false => None,
     };
     let mut trigger = None;
+    let mut schedule_read = None;
     if files.folder == Folder::Pending {
         if let Some(title) = &title {
             let expected = job_id(title);
@@ -315,6 +326,7 @@ fn read_entry(root: &Root, files: &JobFiles) -> Entry {
                         let file_time =
                             modified(&path).unwrap_or_else(|| Local::now().fixed_offset());
                         trigger = Some(requeued.unwrap_or(schedule.at.time(file_time)));
+                        schedule_read = Some(schedule);
                     }
                     Err(error) => problems.push(format!("invalid schedule: {error}")),
                 }
@@ -330,6 +342,7 @@ fn read_entry(root: &Root, files: &JobFiles) -> Entry {
         trigger,
         problem: (!problems.is_empty()).then(|| problems.join("; ")),
         modified: modified(&job_path),
+        schedule: schedule_read,
     }
 }
 
@@ -454,7 +467,14 @@ pub fn render(
             None => format!("running  PID {pid}"),
         },
     };
-    let mut text = format!("job server  {server}  root {}\n\n", listing.root.display());
+    let settings = match &listing.settings {
+        Ok(config) => config.summary(),
+        Err(error) => format!("error: {error}"),
+    };
+    let mut text = format!(
+        "job server  {server}  root {}\nsettings    {settings}\n\n",
+        listing.root.display()
+    );
 
     let rows = listing
         .running
