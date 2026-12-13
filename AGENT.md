@@ -737,9 +737,10 @@ mock server, as `tests/claude_api.rs` does, or a mock `AgentsApi`.
 ## Progress
 
 `src/progress.rs` records the progress of each job run, for the
-`atama status` command. `PLAN-long-loop.md` has the plan. Phases 1 to 4
-are done: tasks, actions, the progress of agents, the tree view, the
-context policy and the long loop.
+`atama status` command. `PLAN-long-loop.md` has the plan, and the plan
+is done: tasks, actions, the progress of agents, the tree view, the
+context policy, the long loop and its samples. Its "Left out" section
+lists the items that it did not finish.
 
 The CLI in `src/main.rs` has two subcommands. `atama run <file>` runs a
 job, and `atama <file>` does the same (`args_conflicts_with_subcommands`
