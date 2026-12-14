@@ -656,6 +656,62 @@ pending job until it runs, and stops when the job leaves `running/`. The
 exit status is 0 for a job that ends in `done/`, and 1 for another job.
 For `ps <id>` and `logs`, the exit status is 2 if no job has the ID.
 
+### Try the sample root
+
+`jobs/server-sample/` is a root with sample jobs in each state. A real
+server made its files. You can read it with `list`, `ps` and `logs`, and
+no server must run:
+
+```text
+jobs/server-sample/
+├── jobserver.conf                       settings of the server
+├── jobserver.log                        one line for each start and end
+├── pending/
+│   ├── weekly-report.md                 the job file
+│   ├── weekly-report.schedule           at: 2099-01-04 02:00
+│   └── clean-temp-files.{md,schedule}
+├── running/
+│   ├── build-docs-site.md
+│   ├── build-docs-site.schedule
+│   ├── build-docs-site.status.json      the record of the server
+│   ├── build-docs-site.pid
+│   ├── build-docs-site.log              stdout and stderr of the job
+│   └── run-test-matrix.{md,schedule,status.json,pid,log}
+├── done/
+│   └── 20261214-nightly-backup-check.{md,schedule,status.json,log}
+├── failed/
+│   └── 20261214-fetch-weather-report.{md,schedule,status.json,log}
+└── runs/
+    ├── build-docs-site/20261214-153310-3089/{state.json,events.jsonl}
+    └── ...                              one directory for each job run
+```
+
+`ps --tree` shows the tasks and the actions of each running job, with the
+same tree as `atama status --tree`:
+
+```text
+$ atama jobserver ps --root jobs/server-sample --tree
+build-docs-site  PID 1  3m48s
+Build docs site  running  3m48s  (run 20261214-153310-3089)
+├── ✓ Fetch sources  0s
+└── ▶ Render pages  3m48s
+    ├── ✓ bash echo rendering  0s
+    └── ▶ bash sleep 3600  3m48s
+
+run-test-matrix  PID 1  3m20s
+Run test matrix  running  3m20s  (run 20261214-153338-3861)
+└── ▶ Test  3m20s
+    ├── ▶ bash sleep 3600  3m20s
+    ├── ▶ bash sleep 3600  3m20s
+    └── ▶ bash sleep 3600  3m20s
+```
+
+Also try `atama jobserver list --root jobs/server-sample` and
+`atama jobserver logs --root jobs/server-sample fetch-weather-report`.
+The running jobs have the PID 1, so `ps` shows them as running. Do not
+start a server on this directory, because the server changes its files.
+To start one, copy the directory first. See `jobs/server-sample/README.md`.
+
 <details>
 <summary>Job IDs, the schedule file and the settings</summary>
 
