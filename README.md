@@ -589,15 +589,55 @@ write the files of the root.
 4. When the job ends, the server appends
    `atama jobserver: exit <code> after <time>` to its log. It moves the
    files to `done/` (exit status 0) or `failed/`, with the end date in the
-   names, as in `done/20261213-nightly-report.md`.
+   names, as in `done/20261213-nightly-report.md`. With `on_failed_job:
+   retry` or `requeue`, a job that fails gets one second attempt first
+   (see "End of a job" below).
 5. If the server stops, the jobs go on. The next server adopts each job
    whose process still runs. It starts each lost job again, up to
    `max_restarts:` times (default 3), and then moves it to `failed/`.
 6. Once an hour, the server deletes the jobs of `done/` and `cancelled/`
    that are older than 30 days, by default.
 
-Cancel, and a retry or a requeue of a failed job, are in the diagram but
-not in Atama yet. They come in a later phase.
+Cancel is in the diagram but not in Atama yet. It comes in a later
+phase.
+
+### End of a job
+
+![How one job ends: the server reaps it, ends it as a child or as an adopted job, and applies on_failed_job to a failure.](docs/images/jobserver-job-end.svg)
+
+At each tick, the server asks each running job whether its process
+ended. The server knows a job in one of two ways:
+
+- The server started the job. The process is a child of the server, so
+  the server gets its exit status. Exit status 0 is a success.
+- The server adopted the job from an earlier server (step 5 of the life
+  cycle above). The process is not a child of the server, so the server only
+  sees that the process is gone. The status in the newest `state.json`
+  of the job decides: `succeeded` is a success.
+
+A success goes to `done/`. A failure goes to `failed/`, unless
+`on_failed_job` of `jobserver.conf` gives the job a second attempt:
+
+- `ignore` (the default): the job goes to `failed/`.
+- `retry`: the server starts the job again at once. The job keeps its
+  place in `max_jobs_running`, so no other job starts before it.
+- `requeue`: the job goes back to `pending/`. Its trigger time is now the
+  time of the failure, so the jobs that are already due start first.
+
+A job gets at most one second attempt. Its status file then has
+`attempt: 2`, and `list` shows `ATTEMPT 2/2`. If the second attempt
+fails, the job goes to `failed/`. The log of the job keeps both attempts,
+with a line such as `atama jobserver: exit 1 after 2m10s, retry (attempt
+2 of 2)`. A job also goes to `failed/` at once in these cases:
+
+- The job cannot start, for example because its `workdir` is missing. A
+  second start fails in the same way.
+- You moved the job file out of `running/` while the job ran.
+- A requeue cannot move the job to `pending/`, for example because a file
+  with the same name is there. The log of the job names the error.
+
+A restart after a lost process is not an attempt. So a job that the
+server restarted after a crash still gets its retry.
 
 ### Commands
 
@@ -609,7 +649,7 @@ not in Atama yet. They come in a later phase.
 | `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
-| `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--clean-done-job`, `--clean-cancelled-job`. |
+| `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
 | `atama jobserver stop` | Stops the server of the root. The jobs go on. |
 
 Each `atama jobserver` command takes `--root <dir>`.
@@ -652,8 +692,10 @@ build-docs  4242  14m02s   Write the guide  agent:summarizer (claude-haiku)  rou
 
 `logs` looks for the job in `running/`, then in `pending/`, then in the
 ended folders, and takes the newest one. With `--follow`, it waits for a
-pending job until it runs, and stops when the job leaves `running/`. The
-exit status is 0 for a job that ends in `done/`, and 1 for another job.
+pending job until it runs, and stops when the job is in an ended folder.
+A requeued job goes back to `pending/` with its log, so `--follow` waits
+for its second start and prints both attempts. The exit status is 0 for
+a job that ends in `done/`, and 1 for another job.
 For `ps <id>` and `logs`, the exit status is 2 if no job has the ID.
 
 ### Try the sample root
@@ -774,6 +816,8 @@ poll: 1s
 max_jobs_running: 2
 # true moves each lost job to failed/ at the start (default false)
 ignore_failed_job: false
+# What to do with a job that fails: ignore, retry or requeue (default ignore)
+on_failed_job: ignore
 # Delete a job of done/ that ended more than 30 days ago (default 30d)
 clean_done_job: 30d
 # The same for cancelled/. `never` keeps all jobs (default 30d)

@@ -31,7 +31,7 @@ pub mod view;
 
 use std::path::PathBuf;
 
-pub use config::ServerConfig;
+pub use config::{OnFailedJob, ServerConfig};
 pub use root::{Folder, JobFiles, Kind, Root, job_id};
 pub use schedule::{At, Schedule};
 pub use status::JobStatus;

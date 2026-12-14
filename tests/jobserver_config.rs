@@ -4,7 +4,7 @@ use std::fs;
 use std::time::Duration;
 
 use atama::jobserver::config::{format_duration, parse_duration};
-use atama::jobserver::{Root, ServerConfig};
+use atama::jobserver::{OnFailedJob, Root, ServerConfig};
 
 fn temp_root(name: &str) -> Root {
     let dir = std::env::temp_dir().join(format!(
@@ -53,9 +53,10 @@ fn fails_on_an_invalid_line() {
             "line 1: `ignore_failed_job: yes` is not `true` or `false`",
         ),
         (
-            "\non_failed_job: retry",
-            "line 2: unknown key `on_failed_job`",
+            "\non_failed_job: again",
+            "line 2: `on_failed_job: again` is not `ignore`, `retry` or `requeue`",
         ),
+        ("\nbad: 1", "line 2: unknown key `bad`"),
     ];
     for (text, expected) in cases {
         let error = ServerConfig::parse(text).unwrap_err();
@@ -118,8 +119,8 @@ fn summary_and_json_show_the_settings() {
     let config = ServerConfig::parse("poll: 1m\nmax_jobs_running: 2").unwrap();
     assert_eq!(
         config.summary(),
-        "poll 1m  max_jobs_running 2  ignore_failed_job false  clean_done_job 30d  \
-         clean_cancelled_job 30d"
+        "poll 1m  max_jobs_running 2  ignore_failed_job false  on_failed_job ignore  \
+         clean_done_job 30d  clean_cancelled_job 30d"
     );
     assert_eq!(
         config.to_json(),
@@ -127,6 +128,7 @@ fn summary_and_json_show_the_settings() {
             "poll": "1m",
             "max_jobs_running": 2,
             "ignore_failed_job": false,
+            "on_failed_job": "ignore",
             "clean_done_job": "30d",
             "clean_cancelled_job": "30d",
         })
@@ -166,4 +168,36 @@ fn the_cleanup_keys_take_a_duration_or_never() {
         config.clean_cancelled_job,
         Some(Duration::from_secs(12 * 3600))
     );
+}
+
+#[test]
+fn on_failed_job_is_ignore_retry_or_requeue() {
+    assert_eq!(ServerConfig::default().on_failed_job, OnFailedJob::Ignore);
+    for (text, policy) in [
+        ("ignore", OnFailedJob::Ignore),
+        ("retry", OnFailedJob::Retry),
+        ("requeue", OnFailedJob::Requeue),
+    ] {
+        let config = ServerConfig::parse(&format!("on_failed_job: {text}")).unwrap();
+        assert_eq!(config.on_failed_job, policy);
+        assert_eq!(policy.as_str(), text);
+        assert!(
+            config
+                .summary()
+                .contains(&format!("on_failed_job {text}  ")),
+            "{}",
+            config.summary()
+        );
+        assert_eq!(config.to_json()["on_failed_job"], text);
+    }
+
+    let mut config = ServerConfig::parse("on_failed_job: requeue").unwrap();
+    config.set("on_failed_job", "retry").unwrap();
+    assert_eq!(config.on_failed_job, OnFailedJob::Retry);
+    let error = config.set("on_failed_job", "Retry").unwrap_err();
+    assert_eq!(
+        error,
+        "`on_failed_job: Retry` is not `ignore`, `retry` or `requeue`"
+    );
+    assert_eq!(config.on_failed_job, OnFailedJob::Retry);
 }

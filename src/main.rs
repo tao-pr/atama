@@ -124,6 +124,11 @@ struct StartArgs {
     #[arg(long)]
     ignore_failed_jobs: bool,
 
+    /// What to do with a job that fails for the first time: `ignore`,
+    /// `retry` or `requeue`. Replaces `on_failed_job` of jobserver.conf
+    #[arg(long)]
+    on_failed_job: Option<String>,
+
     /// Delete a job of done/ that ended longer ago than this, as in 30d,
     /// or `never`. Replaces `clean_done_job` of jobserver.conf
     #[arg(long)]
@@ -582,6 +587,7 @@ fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
             .map_err(|err| format!("--max-jobs-running: {err}"))?;
     }
     for (key, flag, value) in [
+        ("on_failed_job", "--on-failed-job", &args.on_failed_job),
         ("clean_done_job", "--clean-done-job", &args.clean_done_job),
         (
             "clean_cancelled_job",

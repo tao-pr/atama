@@ -1235,6 +1235,71 @@ fn names(dir: &std::path::Path) -> Vec<String> {
     names
 }
 
+/// A real server with `--on-failed-job <policy>` runs a job that fails
+/// once, and the second attempt of the job succeeds.
+#[cfg(unix)]
+#[test]
+fn jobserver_gives_a_failed_job_its_second_attempt() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/fail_once.sh");
+    for policy in ["retry", "requeue"] {
+        let (dir, _) = job_in_temp_dir(&format!("jobserver-{policy}"), "# unused\n");
+        let marker = dir.join("marker");
+        let job_path = dir.join("flaky.md");
+        fs::write(
+            &job_path,
+            format!(
+                "# Flaky job\n\n## Step\n\n- actions:\n  - bash {script} {}\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let root_dir = dir.join("root");
+        let root = root_dir.display().to_string();
+        let job = job_path.display().to_string();
+        run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+        let mut server = start_server(&root, &["--poll", "1s", "--on-failed-job", policy]);
+
+        if policy == "requeue" {
+            // `logs --follow` goes on across the requeue, and ends with the
+            // job in done/.
+            let output = run_jobserver(&["--root", &root, "logs", "flaky-job", "--follow"]);
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains("failed on purpose"), "{text}");
+            assert!(text.contains(", requeued (attempt 2 of 2)"), "{text}");
+            assert!(text.contains("succeeded, because"), "{text}");
+            assert!(text.contains("atama jobserver: exit 0 after"), "{text}");
+        }
+        wait_until("the second attempt is done", || {
+            names(&root_dir.join("done"))
+                .iter()
+                .any(|name| name.ends_with("-flaky-job.status.json"))
+        });
+        run_jobserver(&["--root", &root, "stop"]);
+        server.0.wait().unwrap();
+
+        let done = root_dir.join("done");
+        let base = names(&done)
+            .into_iter()
+            .find(|name| name.ends_with("-flaky-job.log"))
+            .unwrap();
+        let log = fs::read_to_string(done.join(&base)).unwrap();
+        let line = match policy {
+            "retry" => ", retry (attempt 2 of 2)",
+            _ => ", requeued (attempt 2 of 2)",
+        };
+        assert!(log.contains(line), "{policy}: {log}");
+        assert!(log.contains("failed on purpose"), "{policy}: {log}");
+        assert!(log.contains("succeeded, because"), "{policy}: {log}");
+        let status = base.replace(".log", ".status.json");
+        let status: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(done.join(status)).unwrap()).unwrap();
+        assert_eq!(status["attempt"], 2, "{policy}");
+        assert_eq!(status["exit_code"], 0, "{policy}");
+        assert_eq!(status["run_ids"].as_array().unwrap().len(), 2, "{policy}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn jobserver_runs_the_queue_until_stop() {
@@ -1331,11 +1396,17 @@ fn jobserver_a_new_server_adopts_the_job_of_a_killed_server() {
         "the job still runs"
     );
 
+    // The server writes its log line just after the move to done/, so the
+    // test waits for the line.
     wait_until("the job is done", || {
+        fs::read_to_string(&server_log)
+            .is_ok_and(|log| log.contains("state succeeded, moved to done/"))
+    });
+    assert!(
         names(&root_dir.join("done"))
             .iter()
             .any(|name| name.ends_with("-slow-job.status.json"))
-    });
+    );
     let log = fs::read_to_string(&server_log).unwrap();
     let ended = format!("slow-job: the adopted process {job_pid} ended after");
     assert!(log.contains(&ended), "{log}");
@@ -1424,6 +1495,14 @@ fn jobserver_stop_and_start_fail_with_a_clear_error() {
     let output = run_jobserver(&["--root", &root, "start", "--clean-cancelled-job", "1"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--clean-cancelled-job: "), "{stderr}");
+    let output = run_jobserver(&["--root", &root, "start", "--on-failed-job", "skip"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(
+            "--on-failed-job: `on_failed_job: skip` is not `ignore`, `retry` or `requeue`"
+        ),
+        "{stderr}"
+    );
 
     fs::write(dir.join("jobserver.conf"), "every: 1d\n").unwrap();
     let output = run_jobserver(&["--root", &root, "start"]);

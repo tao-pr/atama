@@ -3,8 +3,9 @@
 //! [`find`] finds the job of an ID: in `running/`, then in `pending/`,
 //! then in the ended folders, the newest first. [`print`] prints its log,
 //! [`list`] lists all logs of the ID, and [`follow`] prints the new lines
-//! of a running log until the job leaves `running/`. They only read
-//! files.
+//! of a running log until the job is in an ended folder. A requeued job
+//! goes back to `pending/` with its log, and `follow` waits for its next
+//! start. They only read files.
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Write};
@@ -151,10 +152,12 @@ pub struct Follower<'a> {
 }
 
 /// Prints the log of the job `id`, and then its new lines, until the job
-/// leaves `running/`. A pending job has no log yet, so it waits until the
-/// job runs. With `lines`, it prints only the last lines of what the log
-/// has at first. It returns the folder where the job is at the end, or
-/// `None` if no job has the ID.
+/// is in an ended folder. A pending job has no log yet, so it waits until
+/// the job runs. A job that goes back to `pending/`, as at a requeue
+/// (section 6.5 of the plan), keeps its log, so `follow` keeps the open
+/// file, and waits until the job runs again. With `lines`, it prints only
+/// the last lines of what the log has at first. It returns the ended
+/// folder of the job, or `None` if no job has the ID.
 pub fn follow(
     root: &Root,
     id: &str,
@@ -199,11 +202,32 @@ pub fn follow(
         (parts.sleep)();
         // Read the job file first: the server moves the log before the
         // job file, so the log has all lines when the job file is gone.
-        let ended = !running_job.is_file();
+        let running = running_job.is_file();
         copy_new(&mut file, out)?;
-        if ended {
-            let meta = file.metadata()?;
-            return Ok(Some(folder_of(root, id, &meta)?.unwrap_or(Folder::Failed)));
+        if running {
+            continue;
+        }
+        let meta = file.metadata()?;
+        let folder = match folder_of(root, id, &meta)? {
+            // The log is still in `running/`, but you moved the job file
+            // out by hand (section 3.7 of the plan): the job file decides.
+            Some(Folder::Running) => find(root, id)?.first().map(|job| job.folder),
+            folder => folder,
+        };
+        match folder {
+            // A requeue: the open file is now the log in `pending/`. Wait
+            // for the next start, which moves the same file back. In
+            // `running/`, the job started again between the two looks.
+            Some(folder @ (Folder::Pending | Folder::Running)) => {
+                if folder == Folder::Pending && !warned && !(parts.server_running)() {
+                    (parts.warn)(&format!(
+                        "{id} is pending again, and no job server runs on {}, so it waits",
+                        root.path().display()
+                    ));
+                    warned = true;
+                }
+            }
+            folder => return Ok(Some(folder.unwrap_or(Folder::Failed))),
         }
     }
 }

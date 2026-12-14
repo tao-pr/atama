@@ -823,7 +823,9 @@ and `atama jobserver list`. Phase 2 is done: `jobserver.conf`, the lock,
 the launcher, the main loop, `atama jobserver start` and `stop`. Phase 3
 is done: the recovery of the jobs in `running/`. Phase 5 is done:
 `atama jobserver ps`, `atama jobserver logs` and the cleanup of `done/`
-and `cancelled/`. `on_failed_job` and `cancel` come in phase 4. `lock.rs`,
+and `cancelled/`. Phase 4 is in progress: `on_failed_job` works (steps 1
+and 2), and `logs --follow` follows a requeued job (step 7). `cancel`
+and `stop --jobs` come next. `lock.rs`,
 `launch.rs`, `recover.rs` and `server.rs` are for Unix only
 (`#[cfg(unix)]`).
 
@@ -847,8 +849,9 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
 - `status.rs` has `JobStatus`, the status file `<id>.status.json`. A
   missing field reads as `None` or its default.
 - `config.rs` has `ServerConfig`, the settings of `jobserver.conf`: `poll`,
-  `max_jobs_running`, `ignore_failed_job`, `clean_done_job` and
-  `clean_cancelled_job`. `on_failed_job` is an unknown key until phase 4.
+  `max_jobs_running`, `ignore_failed_job`, `on_failed_job` (`OnFailedJob`:
+  `ignore`, `retry` or `requeue`, default `ignore`), `clean_done_job` and
+  `clean_cancelled_job`.
   A cleanup key is a duration or `never` (`None`), with `parse_age` and
   `format_age`, and its default is `DEFAULT_CLEAN_AGE`, 30 days. `ServerConfig::set` applies a flag of `start`. Its
   `parse_duration` also reads `d`. `parse_duration` of `agent_options.rs`
@@ -875,8 +878,31 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   ended, calls `check_running`, and starts the due jobs of `pending/`
   while fewer than `max_jobs_running` run. A running job has a `Handle`:
   `Child`, which `try_wait` reaps, or `Adopted`, which ends when
-  `Processes::alive` is false, and whose `state.json` decides between
-  `done/` and `failed/`. `check_running` moves each file to the folder of
+  `Processes::alive` is false. `reap` finds all jobs that ended first,
+  and then ends them, so that a job that a retry starts again is not
+  asked in the same tick. Two methods end a job:
+  - `end` ends a `Child`. It writes `exit_code`, `ended_at` and the run
+    IDs. Exit code 0 goes to `finish` with `done/`.
+  - `end_adopted` ends an `Adopted` job. The server is not its parent,
+    so it has no exit code. The status of the newest `state.json` of the
+    job (`recover::newest_run`) decides: `succeeded` goes to `finish`
+    with `done/`.
+
+  Each failure goes to `fail`, which applies `on_failed_job`
+  (`OnFailedJob`, plan 6.5). The job goes to `failed/` with `ignore`,
+  with `attempt` 2, with a `.cancel` file, or if its job file left
+  `running/`. Else `attempt` becomes 2 and `starts` 0. `retry` appends
+  the log line, deletes the `.pid` file, and calls `launch` again. It
+  writes no status file before the launch, because a status file with
+  `ended_at` in `running/` is an ended job for recovery. `requeue` sets
+  `requeued_at` to `ended_at`, writes the status file, and calls
+  `move_requeued`, which moves the job to `pending/`. If the move fails,
+  the job goes to `failed/` with its first status. Step 1 of `recover`
+  calls `move_requeued` for a status whose `ended_at` is `requeued_at`,
+  a requeue that stopped before the move. `start` gives no trigger time
+  to `launch` for a requeued job, so `trigger_at` keeps the time of the
+  schedule file. `plans/job-server-queue-diagrams.html` (diagram 7) and
+  `docs/images/jobserver-job-end.svg` draw this path. `check_running` moves each file to the folder of
   its job file between `pending/` and `running/` (`follow`), and calls
   `recover` for each job file in `running/` that the server does not
   know. `recover` finishes the move of an ended job, adopts, moves a job
@@ -912,9 +938,13 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   `find` gives the job of an ID in `running/`, then `pending/`, then the
   ended folders, the newest first. `follow` waits for a pending job, reads
   the new bytes of the log every `FOLLOW_INTERVAL`, and ends when the job
-  file leaves `running/`. It reads the job file before the last read of
+  is in an ended folder. It reads the job file before the last read of
   the log, because the server moves the log first. `folder_of` finds the
-  new folder by the device and the inode of the open log. `Follower`
+  new folder by the device and the inode of the open log. If the log is
+  in `pending/` (a requeue), `follow` keeps the open file and waits for
+  the next start, which moves the same file back. If the log stays in
+  `running/` without its job file (a job file moved by hand), the folder
+  of the job file decides. `Follower`
   holds the sleep, the server check and the warning, so that tests
   replace them.
 - `clean.rs` has `clean`, step 6 of the main loop. It deletes each job of
@@ -939,7 +969,8 @@ Tests are in `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`,
 `tests/jobserver_view.rs`, `tests/jobserver_config.rs`,
 `tests/jobserver_lock.rs`, `tests/jobserver.rs`,
 `tests/jobserver_recover.rs`, `tests/jobserver_ps.rs`,
-`tests/jobserver_logs.rs` and `tests/jobserver_clean.rs`, each with its
+`tests/jobserver_logs.rs`, `tests/jobserver_clean.rs` and
+`tests/jobserver_failed.rs`, each with its
 own temporary root. `tests/jobserver_logs.rs` runs `follow` with a fake
 sleep that moves the job. `tests/jobserver_clean.rs` makes directories
 read-only to test the errors, and skips that test as the root user.
@@ -947,7 +978,7 @@ read-only to test the errors, and skips that test as the root user.
 table (`FakeProcesses`, empty at first), the fake clock and `Setup`.
 `tests/jobserver.rs` runs the loop with them, and runs `ProcessLauncher`
 with the `atama` binary of the build. `tests/jobserver_recover.rs` tests
-the recovery. Tests of the subcommands are in `tests/cli.rs`. They also run
+the recovery, and `tests/jobserver_failed.rs` tests `on_failed_job`. Tests of the subcommands are in `tests/cli.rs`. They also run
 a real server, and kill one with `SIGKILL` to make sure that a job does
 not keep the lock, and that the next server adopts the job. One test runs
 `ps`, `ps --watch` and `logs --follow` on a real job that waits for a

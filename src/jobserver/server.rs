@@ -5,6 +5,12 @@
 //! The main loop has the steps 1 (reap), 2 (check `running/`), 4 (scan),
 //! 5 (start), 6 (cleanup) and 7 (log). The cancel (step 3) comes in phase
 //! 4.
+//!
+//! A job ends in [`JobServer::end`], for a child of the server, or in
+//! [`JobServer::end_adopted`], for a job of an earlier server. A job that
+//! failed then goes through [`JobServer::fail`], which applies
+//! `on_failed_job` (section 6.5 of the plan): `failed/`, a retry or a
+//! requeue.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -17,7 +23,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, FixedOffset, Local};
 
 use super::clean::{CLEAN_INTERVAL, clean};
-use super::config::ServerConfig;
+use super::config::{OnFailedJob, ServerConfig};
 use super::launch::{JobProcess, LaunchSpec, Launcher};
 use super::recover::{self, Found, Processes, RunInfo, SystemProcesses};
 use super::root::{Folder, Kind, Root, write_atomic};
@@ -187,8 +193,11 @@ impl JobServer {
         }
     }
 
-    /// Ends each job whose process stopped.
+    /// Ends each job whose process stopped. It first finds all of them,
+    /// and then ends them, so that a job that a retry starts again is not
+    /// asked in the same tick.
     fn reap(&mut self) {
+        let mut ended_jobs = Vec::new();
         let mut index = 0;
         while index < self.running.len() {
             let job = &mut self.running[index];
@@ -197,13 +206,7 @@ impl JobServer {
                 Handle::Adopted(pid) => Ok((!self.processes.alive(*pid)).then_some(0)),
             };
             match ended {
-                Ok(Some(code)) => {
-                    let job = self.running.remove(index);
-                    match job.handle {
-                        Handle::Child(_) => self.end(job, code),
-                        Handle::Adopted(pid) => self.end_adopted(job, pid),
-                    }
-                }
+                Ok(Some(code)) => ended_jobs.push((self.running.remove(index), code)),
                 Ok(None) => index += 1,
                 Err(error) => {
                     let base = self.running[index].base.clone();
@@ -212,6 +215,12 @@ impl JobServer {
                     ));
                     index += 1;
                 }
+            }
+        }
+        for (job, code) in ended_jobs {
+            match job.handle {
+                Handle::Child(_) => self.end(job, code),
+                Handle::Adopted(pid) => self.end_adopted(job, pid),
             }
         }
     }
@@ -307,6 +316,19 @@ impl JobServer {
         self.stuck.remove(&format!("{base}.status"));
         status.id = base.to_string();
 
+        // 1. Finish a requeue that stopped halfway (section 6.5 of the
+        // plan): the server wrote the status file, but did not move the
+        // job to `pending/`.
+        if status.ended_at.is_some() && status.ended_at == status.requeued_at {
+            let line = "requeued, the server stopped before the move to pending/";
+            if let Err(error) = self.move_requeued(base, line) {
+                self.log_once(
+                    base,
+                    &format!("{base}: cannot move the requeued job to pending/: {error}"),
+                );
+            }
+            return;
+        }
         // 1. Finish a move to an ended folder.
         if let Some(ended) = status.ended_at {
             let folder = match status.exit_code {
@@ -480,7 +502,10 @@ impl JobServer {
             .schedule
             .clone()
             .unwrap_or_else(|| Schedule::new(At::Now));
-        self.launch(&base, status, schedule, entry.trigger);
+        // The trigger time of a requeued job is `requeued_at`, but its
+        // status keeps the trigger time of its schedule file.
+        let trigger = entry.trigger.filter(|_| status.requeued_at.is_none());
+        self.launch(&base, status, schedule, trigger);
     }
 
     /// Starts the job `base`, whose files are in `running/` (section 6.2
@@ -555,12 +580,11 @@ impl JobServer {
         status.exit_code = Some(code);
         status.ended_at = Some(now);
         self.add_run_ids(&base, pid, &mut status);
-        let took = took(&status, now);
-        let folder = match code {
-            0 => Folder::Done,
-            _ => Folder::Failed,
-        };
-        self.finish(&base, status, folder, &format!("exit {code} after {took}"));
+        let line = format!("exit {code} after {}", took(&status, now));
+        match code {
+            0 => self.finish(&base, status, Folder::Done, &line),
+            _ => self.fail(&base, status, &line),
+        }
     }
 
     /// Ends an adopted job whose process `pid` stopped. The server is not
@@ -575,15 +599,75 @@ impl JobServer {
         self.add_run_ids(&base, pid, &mut status);
         let run = recover::newest_run(&self.root.runs_dir().join(&base), status.started_at);
         let state = run.as_ref().map_or("missing", |run| run.status.as_str());
-        let folder = match state {
-            recover::SUCCEEDED => Folder::Done,
-            _ => Folder::Failed,
-        };
         let line = format!(
             "the adopted process {pid} ended after {}, state {state}",
             took(&status, now)
         );
-        self.finish(&base, status, folder, &line);
+        match state {
+            recover::SUCCEEDED => self.finish(&base, status, Folder::Done, &line),
+            _ => self.fail(&base, status, &line),
+        }
+    }
+
+    /// Ends a job that failed, after [`JobServer::end`] or
+    /// [`JobServer::end_adopted`] (section 6.5 of the plan). `line` names
+    /// the end, as `exit 1 after 2m10s`.
+    ///
+    /// The job goes to `failed/`, unless `on_failed_job` is `retry` or
+    /// `requeue`, the job is in its first attempt, it has no `.cancel`
+    /// file, and its job file is still in `running/`. Then it gets its
+    /// second attempt: `attempt` becomes 2 and `starts` 0, so that
+    /// `max_restarts` counts again.
+    fn fail(&mut self, base: &str, status: JobStatus, line: &str) {
+        let running = self.root.dir(Folder::Running);
+        let policy = self.config.on_failed_job;
+        if policy == OnFailedJob::Ignore
+            || status.attempt >= 2
+            || running.join(Kind::Cancel.file_name(base)).exists()
+            || !running.join(Kind::Job.file_name(base)).exists()
+        {
+            self.finish(base, status, Folder::Failed, line);
+            return;
+        }
+        let mut second = status.clone();
+        second.attempt = 2;
+        second.starts = 0;
+        // `Ignore` went to `failed/` above, so the policy is `Retry` or
+        // `Requeue`.
+        if policy == OnFailedJob::Retry {
+            // No status file before the start: `launch` writes it. A status
+            // file with `ended_at` in `running/` is a job that ended, for
+            // recovery.
+            let line = format!("{line}, retry (attempt 2 of 2)");
+            self.append_log(base, &running, &line);
+            self.log(&format!("{base}: {line}"));
+            self.delete_pid(base, Folder::Running);
+            let schedule = self.read_schedule(base);
+            self.launch(base, second, schedule, None);
+            return;
+        }
+        // `requeued_at` is `ended_at`, which `end` and `end_adopted` set, so
+        // that recovery knows a requeue that stopped before the move.
+        second.requeued_at = status.ended_at;
+        self.write_status(base, &second);
+        let line = format!("{line}, requeued (attempt 2 of 2)");
+        if let Err(error) = self.move_requeued(base, &line) {
+            let line = format!("{line}, but cannot move it to pending/: {error}");
+            self.finish(base, status, Folder::Failed, &line);
+        }
+    }
+
+    /// Deletes the `.pid` file of the requeued job `base`, moves the job
+    /// from `running/` to `pending/`, and appends `line` to its log there.
+    /// Recovery calls it too, for a requeue that stopped halfway.
+    fn move_requeued(&mut self, base: &str, line: &str) -> io::Result<()> {
+        self.delete_pid(base, Folder::Running);
+        self.root
+            .move_job(Folder::Running, base, Folder::Pending, base)?;
+        self.stuck.remove(base);
+        self.append_log(base, &self.root.dir(Folder::Pending), line);
+        self.log(&format!("{base}: {line}, moved to pending/"));
+        Ok(())
     }
 
     /// Adds the run IDs of the process `pid` of the job to its status.

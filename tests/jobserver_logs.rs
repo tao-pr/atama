@@ -257,3 +257,103 @@ fn follow_without_the_moved_log_takes_the_newest_job() {
     });
     assert_eq!(result, Some(Folder::Failed));
 }
+
+#[test]
+fn follow_goes_on_across_a_requeue_until_the_job_ends() {
+    let root = temp_root("follow-requeue");
+    job(&root, Folder::Running, "flaky", Some("first try\n"));
+    let (result, out, warnings) = run_follow(&root, "flaky", None, true, |step| match step {
+        // The first attempt fails, and the server requeues the job.
+        1 => {
+            append(
+                &root,
+                Folder::Running,
+                "flaky",
+                "atama jobserver: exit 1 after 1s, requeued (attempt 2 of 2)\n",
+            );
+            root.move_job(Folder::Running, "flaky", Folder::Pending, "flaky")
+                .unwrap();
+        }
+        // The job waits in pending/ for one look, and starts again.
+        3 => root
+            .move_job(Folder::Pending, "flaky", Folder::Running, "flaky")
+            .unwrap(),
+        4 => append(&root, Folder::Running, "flaky", "second try\n"),
+        5 => root
+            .move_job(Folder::Running, "flaky", Folder::Done, "20261213-flaky")
+            .unwrap(),
+        _ => {}
+    });
+    assert_eq!(result, Some(Folder::Done));
+    assert_eq!(
+        out,
+        "first try\n\
+         atama jobserver: exit 1 after 1s, requeued (attempt 2 of 2)\n\
+         second try\n"
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn follow_of_a_requeued_job_warns_once_without_a_server_and_ends_at_a_cancel() {
+    let root = temp_root("follow-requeue-cancel");
+    job(&root, Folder::Running, "flaky", Some("first try\n"));
+    let (result, out, warnings) = run_follow(&root, "flaky", None, false, |step| match step {
+        1 => root
+            .move_job(Folder::Running, "flaky", Folder::Pending, "flaky")
+            .unwrap(),
+        4 => root
+            .move_job(
+                Folder::Pending,
+                "flaky",
+                Folder::Cancelled,
+                "20261213-flaky",
+            )
+            .unwrap(),
+        _ => {}
+    });
+    assert_eq!(result, Some(Folder::Cancelled));
+    assert_eq!(out, "first try\n");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("flaky is pending again, and no job server runs on "),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn follow_ends_when_you_move_the_job_file_out_of_running() {
+    let root = temp_root("follow-hand");
+    job(&root, Folder::Running, "build", Some("start\n"));
+    let (result, _, _) = run_follow(&root, "build", None, true, |step| {
+        if step == 1 {
+            // Only the job file moves: the log stays in running/.
+            fs::rename(
+                root.dir(Folder::Running).join("build.md"),
+                root.dir(Folder::Done).join("build.md"),
+            )
+            .unwrap();
+        }
+    });
+    assert_eq!(result, Some(Folder::Done));
+
+    // A job file that you move back to pending/ waits for its next start.
+    job(&root, Folder::Running, "again", Some("start\n"));
+    let (result, _, _) = run_follow(&root, "again", None, true, |step| match step {
+        1 => fs::rename(
+            root.dir(Folder::Running).join("again.md"),
+            root.dir(Folder::Pending).join("again.md"),
+        )
+        .unwrap(),
+        3 => fs::rename(
+            root.dir(Folder::Pending).join("again.md"),
+            root.dir(Folder::Running).join("again.md"),
+        )
+        .unwrap(),
+        4 => root
+            .move_job(Folder::Running, "again", Folder::Failed, "20261213-again")
+            .unwrap(),
+        _ => {}
+    });
+    assert_eq!(result, Some(Folder::Failed));
+}

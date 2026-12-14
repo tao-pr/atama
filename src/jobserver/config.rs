@@ -2,9 +2,8 @@
 //! plan).
 //!
 //! Each line is `<key>: <value>`, as in the schedule file. The keys are
-//! `poll`, `max_jobs_running`, `ignore_failed_job`, `clean_done_job` and
-//! `clean_cancelled_job`. `on_failed_job` comes with phase 4, so the
-//! server fails on it now.
+//! `poll`, `max_jobs_running`, `ignore_failed_job`, `on_failed_job`,
+//! `clean_done_job` and `clean_cancelled_job`.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -29,6 +28,42 @@ pub const DEFAULT_CLEAN_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// The value of a cleanup key that keeps all jobs.
 pub const NEVER: &str = "never";
 
+/// The value of `on_failed_job`: what the server does with a job that fails
+/// for the first time (section 6.5 of the plan).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnFailedJob {
+    /// The job goes to `failed/`. The default.
+    #[default]
+    Ignore,
+    /// The job runs again at once, in its place in `running/`.
+    Retry,
+    /// The job goes back to `pending/`, behind the jobs that are due.
+    Requeue,
+}
+
+impl OnFailedJob {
+    /// Reads `ignore`, `retry` or `requeue`.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "ignore" => Ok(OnFailedJob::Ignore),
+            "retry" => Ok(OnFailedJob::Retry),
+            "requeue" => Ok(OnFailedJob::Requeue),
+            _ => Err(format!(
+                "`on_failed_job: {value}` is not `ignore`, `retry` or `requeue`"
+            )),
+        }
+    }
+
+    /// The value as [`OnFailedJob::parse`] reads it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OnFailedJob::Ignore => "ignore",
+            OnFailedJob::Retry => "retry",
+            OnFailedJob::Requeue => "requeue",
+        }
+    }
+}
+
 /// The settings of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -39,6 +74,9 @@ pub struct ServerConfig {
     /// `ignore_failed_job`: with `true`, recovery restarts no lost job,
     /// and moves it to `failed/` (section 7 of the plan).
     pub ignore_failed_job: bool,
+    /// `on_failed_job`: what the server does with a job that fails for the
+    /// first time (section 6.5 of the plan).
+    pub on_failed_job: OnFailedJob,
     /// `clean_done_job`: the cleanup deletes a job of `done/` that ended
     /// longer ago than this. `None` (`never`) keeps all jobs.
     pub clean_done_job: Option<Duration>,
@@ -52,6 +90,7 @@ impl Default for ServerConfig {
             poll: DEFAULT_POLL,
             max_jobs_running: DEFAULT_MAX_JOBS_RUNNING,
             ignore_failed_job: false,
+            on_failed_job: OnFailedJob::default(),
             clean_done_job: Some(DEFAULT_CLEAN_AGE),
             clean_cancelled_job: Some(DEFAULT_CLEAN_AGE),
         }
@@ -122,12 +161,14 @@ impl ServerConfig {
                     }
                 };
             }
+            "on_failed_job" => self.on_failed_job = OnFailedJob::parse(value)?,
             "clean_done_job" => self.clean_done_job = parse_age(key, value)?,
             "clean_cancelled_job" => self.clean_cancelled_job = parse_age(key, value)?,
             _ => {
                 return Err(format!(
                     "unknown key `{key}`, expected `poll`, `max_jobs_running`, \
-                     `ignore_failed_job`, `clean_done_job` or `clean_cancelled_job`"
+                     `ignore_failed_job`, `on_failed_job`, `clean_done_job` or \
+                     `clean_cancelled_job`"
                 ));
             }
         }
@@ -137,11 +178,12 @@ impl ServerConfig {
     /// The settings as `key value` pairs, for the line of `list`.
     pub fn summary(&self) -> String {
         format!(
-            "poll {}  max_jobs_running {}  ignore_failed_job {}  clean_done_job {}  \
-             clean_cancelled_job {}",
+            "poll {}  max_jobs_running {}  ignore_failed_job {}  on_failed_job {}  \
+             clean_done_job {}  clean_cancelled_job {}",
             format_duration(self.poll),
             self.max_jobs_running,
             self.ignore_failed_job,
+            self.on_failed_job.as_str(),
             format_age(self.clean_done_job),
             format_age(self.clean_cancelled_job)
         )
@@ -153,6 +195,7 @@ impl ServerConfig {
             "poll": format_duration(self.poll),
             "max_jobs_running": self.max_jobs_running,
             "ignore_failed_job": self.ignore_failed_job,
+            "on_failed_job": self.on_failed_job.as_str(),
             "clean_done_job": format_age(self.clean_done_job),
             "clean_cancelled_job": format_age(self.clean_cancelled_job),
         })

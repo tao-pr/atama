@@ -452,7 +452,7 @@ fn list_shows_the_settings_of_jobserver_conf() {
         text.lines().nth(1)
             == Some(
                 "settings    poll 1s  max_jobs_running 1  ignore_failed_job false  \
-                     clean_done_job 30d  clean_cancelled_job 30d"
+                     on_failed_job ignore  clean_done_job 30d  clean_cancelled_job 30d"
             ),
         "{text}"
     );
