@@ -839,3 +839,25 @@ quantization and context length:
 
 To set `context_window=` of a profile, use the `CONTEXT` column, or the
 context length that `ollama show <model>` prints.
+
+If you run a local model with llama.cpp or mlx-lm, two other scripts list
+the models. Without a host, each script lists the models that you
+downloaded to this machine. Then it lists the models of the server on
+`localhost:8080`, if a server answers there. With a host, it lists only
+the models of the server on that host.
+
+```bash
+./llamacpp-list-models.sh                    # GGUF files and llama-server on localhost:8080
+./llamacpp-list-models.sh --dir ~/models     # Also search ~/models for GGUF files
+./llamacpp-list-models.sh gpu-box            # llama-server on gpu-box:8080
+./mlx-list-models.sh                         # MLX models and mlx_lm.server on localhost:8080
+./mlx-list-models.sh --all                   # Also the models that are not MLX models
+./mlx-list-models.sh mac-mini:8081           # mlx_lm.server on another host
+```
+
+`llamacpp-list-models.sh` searches `LLAMA_CACHE` (else the default cache
+of llama.cpp) and the Hugging Face cache. It reads the quantization from
+the file name, and it shows a split model as one line. For a running
+`llama-server`, the `CONTEXT` column is the context size of the server.
+`mlx-list-models.sh` searches the Hugging Face cache, and reads the
+quantization and the context length from `config.json`.
