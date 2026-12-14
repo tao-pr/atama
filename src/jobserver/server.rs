@@ -3,8 +3,8 @@
 //! jobs in `running/` (section 7).
 //!
 //! The main loop has the steps 1 (reap), 2 (check `running/`), 4 (scan),
-//! 5 (start) and 7 (log). The cancel (step 3) and the cleanup (step 6)
-//! come in later phases.
+//! 5 (start), 6 (cleanup) and 7 (log). The cancel (step 3) comes in phase
+//! 4.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Local};
 
+use super::clean::{CLEAN_INTERVAL, clean};
 use super::config::ServerConfig;
 use super::launch::{JobProcess, LaunchSpec, Launcher};
 use super::recover::{self, Found, Processes, RunInfo, SystemProcesses};
@@ -75,6 +76,8 @@ pub struct JobServer {
     /// The errors of step 2 that the log named, so that it names each one
     /// once, although the step tries again at each tick.
     stuck: BTreeSet<String>,
+    /// The time of the last cleanup, or `None` before the first one.
+    last_clean: Option<DateTime<FixedOffset>>,
 }
 
 impl JobServer {
@@ -90,6 +93,7 @@ impl JobServer {
             running: Vec::new(),
             blocked: BTreeSet::new(),
             stuck: BTreeSet::new(),
+            last_clean: None,
         }
     }
 
@@ -158,12 +162,29 @@ impl JobServer {
         self.log(&message);
     }
 
-    /// One tick: end the jobs that stopped, check `running/`, then start
-    /// the due jobs while fewer than `max_jobs_running` jobs run.
+    /// One tick: end the jobs that stopped, check `running/`, start the
+    /// due jobs while fewer than `max_jobs_running` jobs run, and clean up
+    /// once every [`CLEAN_INTERVAL`].
     pub fn tick(&mut self) {
         self.reap();
         self.check_running();
         self.start_due();
+        self.clean_if_due();
+    }
+
+    /// Step 6 of the main loop: deletes the old jobs of `done/` and
+    /// `cancelled/` at the first tick, and then once every
+    /// [`CLEAN_INTERVAL`] (section 3.6 of the plan).
+    fn clean_if_due(&mut self) {
+        let now = (self.clock)();
+        let interval = chrono::Duration::from_std(CLEAN_INTERVAL).expect("one hour fits");
+        if self.last_clean.is_some_and(|last| now - last < interval) {
+            return;
+        }
+        self.last_clean = Some(now);
+        for line in clean(&self.root, &self.config, now) {
+            self.log(&line);
+        }
     }
 
     /// Ends each job whose process stopped.

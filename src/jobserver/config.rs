@@ -2,8 +2,9 @@
 //! plan).
 //!
 //! Each line is `<key>: <value>`, as in the schedule file. The keys are
-//! `poll`, `max_jobs_running` and `ignore_failed_job`. The other keys of
-//! the plan come with their phases, so the server fails on them now.
+//! `poll`, `max_jobs_running`, `ignore_failed_job`, `clean_done_job` and
+//! `clean_cancelled_job`. `on_failed_job` comes with phase 4, so the
+//! server fails on it now.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -22,6 +23,12 @@ pub const DEFAULT_POLL: Duration = Duration::from_secs(1);
 /// The default of `max_jobs_running`.
 pub const DEFAULT_MAX_JOBS_RUNNING: usize = 1;
 
+/// The default of `clean_done_job` and `clean_cancelled_job`: 30 days.
+pub const DEFAULT_CLEAN_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// The value of a cleanup key that keeps all jobs.
+pub const NEVER: &str = "never";
+
 /// The settings of the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -32,6 +39,11 @@ pub struct ServerConfig {
     /// `ignore_failed_job`: with `true`, recovery restarts no lost job,
     /// and moves it to `failed/` (section 7 of the plan).
     pub ignore_failed_job: bool,
+    /// `clean_done_job`: the cleanup deletes a job of `done/` that ended
+    /// longer ago than this. `None` (`never`) keeps all jobs.
+    pub clean_done_job: Option<Duration>,
+    /// `clean_cancelled_job`: the same for `cancelled/`.
+    pub clean_cancelled_job: Option<Duration>,
 }
 
 impl Default for ServerConfig {
@@ -40,6 +52,8 @@ impl Default for ServerConfig {
             poll: DEFAULT_POLL,
             max_jobs_running: DEFAULT_MAX_JOBS_RUNNING,
             ignore_failed_job: false,
+            clean_done_job: Some(DEFAULT_CLEAN_AGE),
+            clean_cancelled_job: Some(DEFAULT_CLEAN_AGE),
         }
     }
 }
@@ -108,10 +122,12 @@ impl ServerConfig {
                     }
                 };
             }
+            "clean_done_job" => self.clean_done_job = parse_age(key, value)?,
+            "clean_cancelled_job" => self.clean_cancelled_job = parse_age(key, value)?,
             _ => {
                 return Err(format!(
-                    "unknown key `{key}`, expected `poll`, `max_jobs_running` or \
-                     `ignore_failed_job`"
+                    "unknown key `{key}`, expected `poll`, `max_jobs_running`, \
+                     `ignore_failed_job`, `clean_done_job` or `clean_cancelled_job`"
                 ));
             }
         }
@@ -121,10 +137,13 @@ impl ServerConfig {
     /// The settings as `key value` pairs, for the line of `list`.
     pub fn summary(&self) -> String {
         format!(
-            "poll {}  max_jobs_running {}  ignore_failed_job {}",
+            "poll {}  max_jobs_running {}  ignore_failed_job {}  clean_done_job {}  \
+             clean_cancelled_job {}",
             format_duration(self.poll),
             self.max_jobs_running,
-            self.ignore_failed_job
+            self.ignore_failed_job,
+            format_age(self.clean_done_job),
+            format_age(self.clean_cancelled_job)
         )
     }
 
@@ -134,6 +153,8 @@ impl ServerConfig {
             "poll": format_duration(self.poll),
             "max_jobs_running": self.max_jobs_running,
             "ignore_failed_job": self.ignore_failed_job,
+            "clean_done_job": format_age(self.clean_done_job),
+            "clean_cancelled_job": format_age(self.clean_cancelled_job),
         })
     }
 }
@@ -173,4 +194,19 @@ pub fn format_duration(duration: Duration) -> String {
         }
     }
     format!("{seconds}s")
+}
+
+/// Reads the age of a cleanup key: a duration, or `never` for `None`.
+pub fn parse_age(key: &str, value: &str) -> Result<Option<Duration>, String> {
+    match value {
+        NEVER => Ok(None),
+        _ => parse_duration(key, value)
+            .map(Some)
+            .map_err(|error| format!("{error}, or `{NEVER}`")),
+    }
+}
+
+/// Writes the age of a cleanup key, as [`parse_age`] reads it.
+pub fn format_age(age: Option<Duration>) -> String {
+    age.map_or(NEVER.to_string(), format_duration)
 }

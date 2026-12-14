@@ -60,6 +60,51 @@ enum JobserverCommand {
     Submit(SubmitArgs),
     /// List the jobs of the queue: running, pending, done, failed and cancelled
     List(ListArgs),
+    /// Show the running jobs, with the current task and action of each
+    Ps(PsArgs),
+    /// Print the log of a job: its output and the lines of the server
+    Logs(LogsArgs),
+}
+
+#[derive(Args, Debug)]
+struct PsArgs {
+    /// Show only the job with this ID
+    id: Option<String>,
+
+    /// Print the state of each job as a tree, in color on a terminal
+    #[arg(long, conflicts_with = "json")]
+    tree: bool,
+
+    /// Print the jobs as JSON
+    #[arg(long)]
+    json: bool,
+
+    /// Print again every --interval seconds, until no job runs
+    #[arg(long)]
+    watch: bool,
+
+    /// The seconds between two prints of --watch
+    #[arg(long, default_value_t = 2.0, requires = "watch")]
+    interval: f64,
+}
+
+#[derive(Args, Debug)]
+struct LogsArgs {
+    /// The ID of the job
+    id: String,
+
+    /// Print the new lines until the job ends. The exit status is 0 for a
+    /// job that ends in done/, else 1
+    #[arg(short, long)]
+    follow: bool,
+
+    /// Print only the last N lines
+    #[arg(long, value_name = "N")]
+    tail: Option<usize>,
+
+    /// List the logs of all jobs with the ID, and print no log
+    #[arg(long, conflicts_with_all = ["follow", "tail"])]
+    all: bool,
 }
 
 #[derive(Args, Debug)]
@@ -78,6 +123,16 @@ struct StartArgs {
     /// `ignore_failed_job: true` of jobserver.conf
     #[arg(long)]
     ignore_failed_jobs: bool,
+
+    /// Delete a job of done/ that ended longer ago than this, as in 30d,
+    /// or `never`. Replaces `clean_done_job` of jobserver.conf
+    #[arg(long)]
+    clean_done_job: Option<String>,
+
+    /// Delete a job of cancelled/ that ended longer ago than this, as in
+    /// 7d, or `never`. Replaces `clean_cancelled_job` of jobserver.conf
+    #[arg(long)]
+    clean_cancelled_job: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -366,6 +421,136 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        JobserverCommand::Ps(args) => jobserver_ps(&root, &args),
+        JobserverCommand::Logs(args) => jobserver_logs(&root, &args),
+    }
+}
+
+/// Prints the running jobs of `root`. The exit status is 0, or for
+/// `ps <id>`, 1 if the job does not run and 2 if no job has the ID.
+fn jobserver_ps(root: &Root, args: &PsArgs) -> ExitCode {
+    let stdout = io::stdout();
+    let color = use_color(&stdout);
+    let terminal = stdout.is_terminal();
+    let unicode = atama::status_tree::unicode_allowed(|name| std::env::var(name).ok());
+    let interval = Duration::from_secs_f64(args.interval.max(0.1));
+    let mut first = true;
+    loop {
+        let now = chrono::Local::now().fixed_offset();
+        let jobs =
+            match jobserver::ps::collect(root, args.id.as_deref(), now, progress::process_alive) {
+                Ok(jobs) => jobs,
+                Err(err) => {
+                    print_error(&format!("cannot read {}: {err}", root.path().display()));
+                    return ExitCode::FAILURE;
+                }
+            };
+        if let (Some(id), true) = (&args.id, jobs.is_empty()) {
+            // On the first look, say where the job is. During --watch, the
+            // job ended, so the watch ends.
+            if !first {
+                return ExitCode::SUCCESS;
+            }
+            return match jobserver::logs::find(root, id) {
+                Ok(found) => match found.first() {
+                    Some(job) => {
+                        print_error(&format!(
+                            "{id} does not run, it is in {}/",
+                            job.folder.name()
+                        ));
+                        ExitCode::FAILURE
+                    }
+                    None => {
+                        print_error(&format!("no job has the ID {id}"));
+                        ExitCode::from(2)
+                    }
+                },
+                Err(err) => {
+                    print_error(&format!("cannot read {}: {err}", root.path().display()));
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        let text = match (args.json, args.tree) {
+            (true, _) => {
+                let json = jobserver::ps::to_json(root, &jobs, now);
+                serde_json::to_string_pretty(&json).expect("a JSON value serializes") + "\n"
+            }
+            (false, true) => jobserver::ps::render_tree(&jobs, now, color, unicode),
+            (false, false) => jobserver::ps::render(&jobs, now),
+        };
+        if args.watch && terminal {
+            // Clears the screen, and moves the cursor to the top left.
+            print!("\x1b[2J\x1b[H");
+        }
+        print!("{text}");
+        let _ = io::stdout().flush();
+        if !args.watch || jobs.is_empty() {
+            return ExitCode::SUCCESS;
+        }
+        first = false;
+        std::thread::sleep(interval);
+    }
+}
+
+/// Prints the log of a job of `root`. The exit status is 2 if no job has
+/// the ID. With --follow, it is 0 for a job that ends in done/, else 1.
+fn jobserver_logs(root: &Root, args: &LogsArgs) -> ExitCode {
+    use jobserver::logs::{self, Follower, Printed};
+
+    let id = &args.id;
+    let not_found = || {
+        print_error(&format!("no job has the ID {id}"));
+        ExitCode::from(2)
+    };
+    let read_error = |err: io::Error| {
+        print_error(&format!("cannot read the log of {id}: {err}"));
+        ExitCode::FAILURE
+    };
+    if args.all {
+        return match logs::list(root, id) {
+            Ok(lines) if lines.is_empty() => not_found(),
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(err) => read_error(err),
+        };
+    }
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    if !args.follow {
+        return match logs::print(root, id, args.tail, &mut out) {
+            Ok(Printed::NotFound) => not_found(),
+            Ok(Printed::Log(_)) => ExitCode::SUCCESS,
+            Ok(Printed::NoLog(folder)) => {
+                print_warning(&format!(
+                    "{id} is in {}/, and it has no log yet",
+                    folder.name()
+                ));
+                ExitCode::SUCCESS
+            }
+            Err(err) => read_error(err),
+        };
+    }
+    let server_running = || {
+        matches!(
+            jobserver::view::server_state(root, progress::process_alive),
+            jobserver::view::Server::Running { .. }
+        )
+    };
+    let parts = Follower {
+        sleep: &mut || std::thread::sleep(logs::FOLLOW_INTERVAL),
+        server_running: &server_running,
+        warn: &mut |text: &str| print_warning(text),
+    };
+    match logs::follow(root, id, args.tail, &mut out, parts) {
+        Ok(None) => not_found(),
+        Ok(Some(jobserver::Folder::Done)) => ExitCode::SUCCESS,
+        Ok(Some(_)) => ExitCode::FAILURE,
+        Err(err) => read_error(err),
     }
 }
 
@@ -395,6 +580,20 @@ fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
         config
             .set("max_jobs_running", max)
             .map_err(|err| format!("--max-jobs-running: {err}"))?;
+    }
+    for (key, flag, value) in [
+        ("clean_done_job", "--clean-done-job", &args.clean_done_job),
+        (
+            "clean_cancelled_job",
+            "--clean-cancelled-job",
+            &args.clean_cancelled_job,
+        ),
+    ] {
+        if let Some(value) = value {
+            config
+                .set(key, value)
+                .map_err(|err| format!("{flag}: {err}"))?;
+        }
     }
     config.ignore_failed_job |= args.ignore_failed_jobs;
     let stop = install_stop_handler();

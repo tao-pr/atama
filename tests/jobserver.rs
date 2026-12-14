@@ -433,3 +433,36 @@ fn errors_of_the_files_of_a_job_are_logged() {
     );
     assert!(s.server.running().is_empty());
 }
+
+#[test]
+fn the_tick_cleans_up_done_at_the_start_and_then_once_an_hour() {
+    let mut s = setup("clean", 1, None);
+    let old = |base: &str, ended: &str| {
+        let dir = s.root.dir(Folder::Done);
+        fs::write(dir.join(format!("{base}.md")), "# Old\n").unwrap();
+        let mut status = atama::jobserver::JobStatus::new(base);
+        status.ended_at = Some(time(ended));
+        status
+            .write(&dir.join(format!("{base}.status.json")))
+            .unwrap();
+    };
+    old("20261101-first", "2026-11-01T10:00:00+01:00");
+
+    s.server.tick();
+    assert!(!s.exists(Folder::Done, "20261101-first.md"));
+    assert!(
+        s.server_log()
+            .contains("first: deleted done/20261101-first.md, it ended 2026-11-01"),
+        "{}",
+        s.server_log()
+    );
+
+    // The next cleanup comes one hour after the last one.
+    old("20261102-second", "2026-11-02T10:00:00+01:00");
+    s.advance(59 * 60);
+    s.server.tick();
+    assert!(s.exists(Folder::Done, "20261102-second.md"));
+    s.advance(60);
+    s.server.tick();
+    assert!(!s.exists(Folder::Done, "20261102-second.md"));
+}

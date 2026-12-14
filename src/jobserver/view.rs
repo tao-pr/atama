@@ -1,5 +1,5 @@
 //! `atama jobserver list`: all jobs of the root in one place (section 8.2
-//! of the plan).
+//! of the plan). `ps` ([`super::ps`]) uses its table too.
 //!
 //! [`collect`] reads the root into a [`Listing`]. [`render`] writes it as
 //! text, and [`Listing::to_json`] as JSON. Both only read files.
@@ -360,7 +360,7 @@ pub fn format_span(seconds: i64) -> String {
 }
 
 /// A time in local time, to the minute, as in `2026-12-14 02:00`.
-fn short_time(time: Option<DateTime<FixedOffset>>) -> String {
+pub(crate) fn short_time(time: Option<DateTime<FixedOffset>>) -> String {
     time.map_or("-".to_string(), |time| {
         time.with_timezone(&Local)
             .format("%Y-%m-%d %H:%M")
@@ -369,16 +369,25 @@ fn short_time(time: Option<DateTime<FixedOffset>>) -> String {
 }
 
 /// A number, or `-`.
-fn or_dash<T: ToString>(value: Option<T>) -> String {
+pub(crate) fn or_dash<T: ToString>(value: Option<T>) -> String {
     value.map_or("-".to_string(), |value| value.to_string())
 }
 
 /// The rows of a group as aligned columns, with `label` before the header.
-/// The last column is not padded. Each row can have a note after it.
-fn table(label: &str, header: &[&str], rows: Vec<(Vec<String>, Option<String>)>) -> String {
-    let indent = " ".repeat(label.len() + 2);
+/// An empty label puts nothing before the columns. The last column is not
+/// padded. Each row can have a note after it.
+pub(crate) fn table(
+    label: &str,
+    header: &[&str],
+    rows: Vec<(Vec<String>, Option<String>)>,
+) -> String {
+    let lead = match label.is_empty() {
+        true => String::new(),
+        false => format!("{label}  "),
+    };
+    let indent = " ".repeat(lead.len());
     if rows.is_empty() {
-        return format!("{label}  (none)\n");
+        return format!("{lead}(none)\n");
     }
     let mut widths: Vec<usize> = header.iter().map(|title| title.len()).collect();
     for (cells, _) in &rows {
@@ -399,7 +408,7 @@ fn table(label: &str, header: &[&str], rows: Vec<(Vec<String>, Option<String>)>)
             .join("  ")
     };
     let header: Vec<String> = header.iter().map(|title| title.to_string()).collect();
-    let mut text = format!("{label}  {}\n", line(&header));
+    let mut text = format!("{lead}{}\n", line(&header));
     for (cells, note) in rows {
         let row = line(&cells);
         match note {

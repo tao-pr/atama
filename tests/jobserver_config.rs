@@ -118,10 +118,52 @@ fn summary_and_json_show_the_settings() {
     let config = ServerConfig::parse("poll: 1m\nmax_jobs_running: 2").unwrap();
     assert_eq!(
         config.summary(),
-        "poll 1m  max_jobs_running 2  ignore_failed_job false"
+        "poll 1m  max_jobs_running 2  ignore_failed_job false  clean_done_job 30d  \
+         clean_cancelled_job 30d"
     );
     assert_eq!(
         config.to_json(),
-        serde_json::json!({"poll": "1m", "max_jobs_running": 2, "ignore_failed_job": false})
+        serde_json::json!({
+            "poll": "1m",
+            "max_jobs_running": 2,
+            "ignore_failed_job": false,
+            "clean_done_job": "30d",
+            "clean_cancelled_job": "30d",
+        })
+    );
+}
+
+#[test]
+fn the_cleanup_keys_take_a_duration_or_never() {
+    let config = ServerConfig::default();
+    assert_eq!(
+        config.clean_done_job,
+        Some(Duration::from_secs(30 * 86_400))
+    );
+    assert_eq!(
+        config.clean_cancelled_job,
+        Some(Duration::from_secs(30 * 86_400))
+    );
+    let config = ServerConfig::parse("clean_done_job: 7d\nclean_cancelled_job: never\n").unwrap();
+    assert_eq!(config.clean_done_job, Some(Duration::from_secs(7 * 86_400)));
+    assert_eq!(config.clean_cancelled_job, None);
+    assert!(
+        config
+            .summary()
+            .ends_with("clean_done_job 7d  clean_cancelled_job never")
+    );
+    assert_eq!(config.to_json()["clean_cancelled_job"], "never");
+
+    let error = ServerConfig::parse("clean_done_job: soon").unwrap_err();
+    assert!(
+        error.starts_with("line 1: `clean_done_job: soon` is not a duration"),
+        "{error}"
+    );
+    assert!(error.ends_with("or `never`"), "{error}");
+    let mut config = ServerConfig::default();
+    config.set("clean_cancelled_job", "12h").unwrap();
+    assert_eq!(
+        config.clean_cancelled_job,
+        Some(Duration::from_secs(12 * 3600))
     );
 }

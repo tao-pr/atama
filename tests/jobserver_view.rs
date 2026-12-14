@@ -450,7 +450,10 @@ fn list_shows_the_settings_of_jobserver_conf() {
     let text = render(&listing, now(), 10, false);
     assert!(
         text.lines().nth(1)
-            == Some("settings    poll 1s  max_jobs_running 1  ignore_failed_job false"),
+            == Some(
+                "settings    poll 1s  max_jobs_running 1  ignore_failed_job false  \
+                     clean_done_job 30d  clean_cancelled_job 30d"
+            ),
         "{text}"
     );
     assert_eq!(listing.to_json(now(), 10, false)["settings"]["poll"], "1s");
@@ -462,7 +465,7 @@ fn list_shows_the_settings_of_jobserver_conf() {
     .unwrap();
     let text = render(&collect(&root, alive).unwrap(), now(), 10, false);
     assert!(
-        text.contains("settings    poll 2m  max_jobs_running 3  ignore_failed_job false\n"),
+        text.contains("settings    poll 2m  max_jobs_running 3  ignore_failed_job false  "),
         "{text}"
     );
 

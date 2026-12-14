@@ -821,8 +821,9 @@ phases, and `plans/job-server-queue-diagrams.html` has its diagrams.
 Phase 1 is done: the root, the schedule file, `atama jobserver submit`
 and `atama jobserver list`. Phase 2 is done: `jobserver.conf`, the lock,
 the launcher, the main loop, `atama jobserver start` and `stop`. Phase 3
-is done: the recovery of the jobs in `running/`. `on_failed_job`,
-`cancel`, `ps`, `logs` and the cleanup come in later phases. `lock.rs`,
+is done: the recovery of the jobs in `running/`. Phase 5 is done:
+`atama jobserver ps`, `atama jobserver logs` and the cleanup of `done/`
+and `cancelled/`. `on_failed_job` and `cancel` come in phase 4. `lock.rs`,
 `launch.rs`, `recover.rs` and `server.rs` are for Unix only
 (`#[cfg(unix)]`).
 
@@ -846,8 +847,10 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
 - `status.rs` has `JobStatus`, the status file `<id>.status.json`. A
   missing field reads as `None` or its default.
 - `config.rs` has `ServerConfig`, the settings of `jobserver.conf`: `poll`,
-  `max_jobs_running` and `ignore_failed_job`. Another key of the plan is
-  an unknown key until its phase. `ServerConfig::set` applies a flag of `start`. Its
+  `max_jobs_running`, `ignore_failed_job`, `clean_done_job` and
+  `clean_cancelled_job`. `on_failed_job` is an unknown key until phase 4.
+  A cleanup key is a duration or `never` (`None`), with `parse_age` and
+  `format_age`, and its default is `DEFAULT_CLEAN_AGE`, 30 days. `ServerConfig::set` applies a flag of `start`. Its
   `parse_duration` also reads `d`. `parse_duration` of `agent_options.rs`
   does not change, so `max_time=` still has no `d`.
 - `lock.rs` has `ServerLock`, an exclusive `flock` on `jobserver.lock`
@@ -897,25 +900,58 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   `server_state` reads the PID of `jobserver.lock`. A pending job with a
   problem (`Entry::problem`) comes after the jobs that can start. A file
   without a job file is an orphan, unless its job file is in the other of
-  `pending/` and `running/`.
+  `pending/` and `running/`. `table`, `short_time` and `or_dash` also
+  write the text of `ps`.
+- `ps.rs` has `collect`, `render`, `render_tree` and `to_json` for `ps`.
+  `current_run` reads the newest run in `runs/<id>/` with
+  `progress::read_state`, and skips a run that started before
+  `started_at` of the status file. `current` gives the running task and
+  its running action. An agent action shows its profile and the first of
+  its round, step, iteration and turn.
+- `logs.rs` has `find`, `print`, `list`, `tail` and `follow` for `logs`.
+  `find` gives the job of an ID in `running/`, then `pending/`, then the
+  ended folders, the newest first. `follow` waits for a pending job, reads
+  the new bytes of the log every `FOLLOW_INTERVAL`, and ends when the job
+  file leaves `running/`. It reads the job file before the last read of
+  the log, because the server moves the log first. `folder_of` finds the
+  new folder by the device and the inode of the open log. `Follower`
+  holds the sleep, the server check and the warning, so that tests
+  replace them.
+- `clean.rs` has `clean`, step 6 of the main loop. It deletes each job of
+  `done/` and `cancelled/` that ended before its age, the job file first,
+  and the runs of its `run_ids`. It deletes each run that no status file
+  names and that did not change for `clean_done_job`, but not the runs of
+  a job in `pending/` or `running/`, because a running job names its run
+  only at its end. A run ID with a `/` or `..` deletes nothing. It
+  returns the lines of the log. `JobServer::tick` calls it at the first
+  tick and then every `CLEAN_INTERVAL`, one hour, of the clock of the
+  server.
 
 `main` has `Command::Jobserver` with `JobserverCommand::Start`, `Stop`,
-`Submit` and `List`. `list` shows the settings on its second line
+`Submit`, `List`, `Ps` and `Logs`. `ps <id>` and `logs <id>` give exit
+status 2 if no job has the ID. `ps <id>` gives 1 for a job that does not
+run. `logs --follow` gives 0 for a job that ends in `done/`, else 1. `list` shows the settings on its second line
 (`Listing::settings`). `start` makes the root absolute first, because a job runs in
 its `workdir` and must find its job file and its state directory.
 
 Tests are in `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`,
 `tests/jobserver_status.rs`, `tests/jobserver_submit.rs` and
 `tests/jobserver_view.rs`, `tests/jobserver_config.rs`,
-`tests/jobserver_lock.rs`, `tests/jobserver.rs` and
-`tests/jobserver_recover.rs`, each with its own temporary root.
+`tests/jobserver_lock.rs`, `tests/jobserver.rs`,
+`tests/jobserver_recover.rs`, `tests/jobserver_ps.rs`,
+`tests/jobserver_logs.rs` and `tests/jobserver_clean.rs`, each with its
+own temporary root. `tests/jobserver_logs.rs` runs `follow` with a fake
+sleep that moves the job. `tests/jobserver_clean.rs` makes directories
+read-only to test the errors, and skips that test as the root user.
 `tests/jobserver_support/mod.rs` has the fake launcher, the fake process
 table (`FakeProcesses`, empty at first), the fake clock and `Setup`.
 `tests/jobserver.rs` runs the loop with them, and runs `ProcessLauncher`
 with the `atama` binary of the build. `tests/jobserver_recover.rs` tests
 the recovery. Tests of the subcommands are in `tests/cli.rs`. They also run
 a real server, and kill one with `SIGKILL` to make sure that a job does
-not keep the lock, and that the next server adopts the job. They give `--root` or
+not keep the lock, and that the next server adopts the job. One test runs
+`ps`, `ps --watch` and `logs --follow` on a real job that waits for a
+file. They give `--root` or
 `ATAMA_JOBSERVER_ROOT` to the child process, so no test writes to
 `~/.atama/jobserver`.
 

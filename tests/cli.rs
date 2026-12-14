@@ -1415,6 +1415,16 @@ fn jobserver_stop_and_start_fail_with_a_clear_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--max-jobs-running: "), "{stderr}");
 
+    let output = run_jobserver(&["--root", &root, "start", "--clean-done-job", "soon"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--clean-done-job: `clean_done_job: soon` is not a duration"),
+        "{stderr}"
+    );
+    let output = run_jobserver(&["--root", &root, "start", "--clean-cancelled-job", "1"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--clean-cancelled-job: "), "{stderr}");
+
     fs::write(dir.join("jobserver.conf"), "every: 1d\n").unwrap();
     let output = run_jobserver(&["--root", &root, "start"]);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1482,4 +1492,186 @@ fn jobserver_a_relative_root_works_for_a_job_in_another_workdir() {
     assert!(log.contains("/work\n"), "{log}");
     // The state directory of the job is in the root, not in the workdir.
     assert!(dir.join("root").join("runs").join("relative-root").is_dir());
+}
+
+/// Starts `atama jobserver` with `args` in the background, with stdout
+/// and stderr in pipes.
+#[cfg(unix)]
+fn spawn_jobserver(args: &[&str]) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg("jobserver")
+        .args(args)
+        .env_remove("ATAMA_JOBSERVER_ROOT")
+        .env("ATAMA_STATE_DIR", shared_state_dir())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_ps_and_logs_show_a_running_job() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-ps",
+        "# Slow job\n\n## Wait\n\n- actions:\n  - bash echo started\n  \
+         - bash sh {dir}/wait.sh\n",
+    );
+    fs::write(
+        dir.join("wait.sh"),
+        format!(
+            "until [ -f {}/go ]; do sleep 0.1; done\necho finished\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    let jobserver = |args: &[&str]| {
+        let mut all = vec!["--root", root.as_str()];
+        all.extend_from_slice(args);
+        let output = run_jobserver(&all);
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let workdir = dir.display().to_string();
+    jobserver(&["submit", &job, "--at", "now", "--workdir", &workdir]);
+
+    // A pending job has no log yet, and does not run.
+    let (code, _, stderr) = jobserver(&["logs", "slow-job"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stderr.contains("slow-job is in pending/, and it has no log yet"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = jobserver(&["ps", "slow-job"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.contains("slow-job does not run, it is in pending/"),
+        "{stderr}"
+    );
+    let (code, stdout, _) = jobserver(&["ps"]);
+    assert_eq!((code, stdout.as_str()), (Some(0), "no job runs\n"));
+
+    let follower = spawn_jobserver(&["--root", &root, "logs", "slow-job", "--follow"]);
+    let _server = start_server(&root, &["--poll", "1s"]);
+    wait_until("the job runs its second action", || {
+        jobserver(&["ps"]).1.contains("Wait  bash sh ")
+    });
+    let watcher = spawn_jobserver(&["--root", &root, "ps", "--watch", "--interval", "0.1"]);
+    let one = spawn_jobserver(&[
+        "--root",
+        &root,
+        "ps",
+        "slow-job",
+        "--watch",
+        "--interval",
+        "0.1",
+    ]);
+
+    let (code, stdout, _) = jobserver(&["ps"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("ID        PID"), "{stdout}");
+    let (code, stdout, _) = jobserver(&["ps", "slow-job", "--json"]);
+    assert_eq!(code, Some(0));
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["running"][0]["id"], "slow-job");
+    assert_eq!(json["running"][0]["task"], "Wait");
+    let (_, stdout, _) = jobserver(&["ps", "--tree"]);
+    assert!(stdout.contains("Slow job  running"), "{stdout}");
+
+    fs::write(dir.join("go"), "").unwrap();
+    let output = follower.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{text}");
+    assert!(text.contains("| started"), "{text}");
+    assert!(text.contains("| finished"), "{text}");
+    assert!(text.contains("atama jobserver: exit 0 after"), "{text}");
+    for child in [watcher, one] {
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains("slow-job"), "{text}");
+    }
+
+    let (code, stdout, _) = jobserver(&["logs", "slow-job", "--tail", "1"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.starts_with("atama jobserver: exit 0 after"),
+        "{stdout}"
+    );
+    let (code, stdout, _) = jobserver(&["logs", "slow-job", "--all"]);
+    assert_eq!(code, Some(0));
+    assert!(
+        stdout.starts_with("done/") && stdout.contains("-slow-job.log  ended "),
+        "{stdout}"
+    );
+    let (code, _, stderr) = jobserver(&["ps", "slow-job"]);
+    assert_eq!(code, Some(1));
+    assert!(stderr.contains("it is in done/"), "{stderr}");
+    let (code, _, _) = jobserver(&["logs", "slow-job", "--follow"]);
+    assert_eq!(code, Some(0));
+
+    for args in [
+        &["logs", "nope"][..],
+        &["logs", "nope", "--all"],
+        &["logs", "nope", "--follow"],
+        &["ps", "nope"],
+    ] {
+        let (code, _, stderr) = jobserver(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(
+            stderr.contains("no job has the ID nope"),
+            "{args:?}: {stderr}"
+        );
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn jobserver_ps_and_logs_fail_on_a_root_that_does_not_read() {
+    let dir = std::env::temp_dir().join(format!(
+        "atama-cli-jobserver-unreadable-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    for folder in ["pending", "running", "failed", "cancelled"] {
+        fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    fs::write(dir.join("failed/20261213-bad.md"), "# Bad\n").unwrap();
+    fs::write(dir.join("failed/20261213-bad.log"), "oops\n").unwrap();
+    let root = dir.display().to_string();
+
+    // The job of `--follow` is in failed/, so the exit status is 1.
+    let output = run_jobserver(&["--root", &root, "logs", "bad", "--follow"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "oops\n");
+
+    // A file in place of done/.
+    fs::write(dir.join("done"), "not a folder").unwrap();
+    for args in [
+        &["ps", "x"][..],
+        &["logs", "x"],
+        &["logs", "x", "--all"],
+        &["logs", "x", "--follow"],
+    ] {
+        let mut all = vec!["--root", root.as_str()];
+        all.extend_from_slice(args);
+        let output = run_jobserver(&all);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("cannot read"), "{args:?}: {stderr}");
+    }
+    // A file in place of running/.
+    fs::remove_dir_all(dir.join("running")).unwrap();
+    fs::write(dir.join("running"), "not a folder").unwrap();
+    let output = run_jobserver(&["--root", &root, "ps"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot read"), "{stderr}");
+    let _ = fs::remove_dir_all(dir);
 }
