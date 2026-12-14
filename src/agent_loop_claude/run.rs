@@ -367,6 +367,9 @@ impl<'a> ClaudeAgentRun<'a> {
             None => Box::new(HttpAgentsApi::new(&config.base_url, &config.api_key)),
         };
         let api = api.as_mut();
+        // After a signal, Atama waits for the hold, so that the session
+        // gets `user.interrupt` and does not run on without the job.
+        let _hold = crate::signals::hold();
         let session = self.start_session(api, config)?;
         self.progress.agent(|agent| {
             agent.agent = "claude-agent".to_string();

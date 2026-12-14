@@ -1675,3 +1675,310 @@ fn jobserver_ps_and_logs_fail_on_a_root_that_does_not_read() {
     assert!(stderr.contains("cannot read"), "{stderr}");
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Starts a mock of the Managed Agents API with the agent `agent_1` and the
+/// session `sess_1`. The stream of the session stays open and sends no
+/// event. The list has one line `<method> <path> <body>` for each request.
+#[cfg(unix)]
+fn mock_agents_api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let seen = seen.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
+                }
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let mut parts = first.split_whitespace();
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let body = String::from_utf8_lossy(&body).into_owned();
+                seen.lock().unwrap().push(format!("{method} {path} {body}"));
+                if path.ends_with("/events/stream") {
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                                cache-control: no-cache\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.flush();
+                    // Keep the stream open, as a session that works.
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    return;
+                }
+                let reply = match (method, path) {
+                    ("GET", path) if path.ends_with("/agents/agent_1") => {
+                        r#"{"id":"agent_1","version":1,"tools":[]}"#
+                    }
+                    ("POST", path) if path.ends_with("/sessions") => r#"{"id":"sess_1"}"#,
+                    ("GET", path) if path.ends_with("/sessions/sess_1") => {
+                        r#"{"id":"sess_1","status":"running"}"#
+                    }
+                    _ => "{}",
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    (url, requests)
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_interrupts_the_session_of_a_claude_agent() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    let (url, requests) = mock_agents_api();
+    let (dir, job) = job_in_temp_dir(
+        "sigterm-claude",
+        &format!(
+            "```config\nclaude: model=claude-test, base_url={url}/v1, api_key=TEST_CLAUDE_KEY\n```\n\n\
+             # Interrupt\n\n## Ask\n\n- actions:\n  - agent:claude-agent\n    - model=claude\n    \
+             - agent_id=agent_1\n    - environment_id=env_1\n    - task=Wait.\n"
+        ),
+    );
+    let mut atama = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .current_dir(&dir)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .env("TEST_CLAUDE_KEY", "test-key")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let sent_message = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("/events ") && line.contains("user.message"))
+    };
+    while !sent_message() {
+        if let Some(status) = atama.try_wait().unwrap() {
+            let output = atama.wait_with_output().unwrap();
+            panic!(
+                "atama ended with {status:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the session did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // SAFETY: `kill` only sends a signal to the atama process of the test.
+    unsafe { libc::kill(atama.id() as i32, libc::SIGTERM) };
+    let sent = Instant::now();
+    let status = atama.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(
+        sent.elapsed() < atama::signals::CLEANUP_GRACE,
+        "{:?}",
+        sent.elapsed()
+    );
+    let requests = requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|line| line.starts_with("POST /v1/sessions/sess_1/events")
+                && line.contains("user.interrupt")),
+        "{requests:#?}"
+    );
+    let (state, _) = status_in(&dir, &[]);
+    assert_eq!(state["status"], "stopped", "state was: {state}");
+    let error = state["tasks"][0]["actions"][0]["error"]
+        .as_str()
+        .unwrap_or("");
+    assert!(error.contains("stopped by a signal"), "state was: {state}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_second_signal_stops_atama_at_once() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    // The command ignores SIGTERM, so the first signal waits for the grace
+    // time.
+    let (dir, job) = job_in_temp_dir(
+        "second-signal",
+        "# Signal\n\n## Wait\n\n- actions:\n  - bash bash {dir}/script.sh\n",
+    );
+    let pid_file = dir.join("child.pid");
+    fs::write(
+        dir.join("script.sh"),
+        format!(
+            "trap '' TERM\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > '{}'\nwait\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    let mut atama = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n')) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the job did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid = atama.id() as i32;
+    // SAFETY: `kill` only sends signals to the atama process of the test.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let sent = Instant::now();
+    std::thread::sleep(Duration::from_millis(200));
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let status = atama.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(
+        sent.elapsed() < atama::signals::GRACE,
+        "{:?}",
+        sent.elapsed()
+    );
+    // The forced stop leaves the command, so the test stops it.
+    let child: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    unsafe { libc::kill(child, libc::SIGKILL) };
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_ends_a_long_loop_and_removes_its_lock() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    // The model asks for a command that runs until the signal, and for a
+    // second command, which must not run after the signal.
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && sleep 30\"}"}},{"id":"t2","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch second\"}"}}]}}],"usage":{"total_tokens":10}}"#;
+    let (url, _server) = serve(vec![reply]);
+    let (dir, job) = job_in_temp_dir(
+        "sigterm-loop",
+        &format!(
+            "```config\nlocal: model=qwen, base_url={url}\n```\n\
+             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\n```\n\
+             # Loop job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
+             - loop=night\n    - task=Make done.txt.\n"
+        ),
+    );
+    let mut atama = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !dir.join("started").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the command did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dir.join(".atama/loop.lock").exists());
+
+    // SAFETY: `kill` only sends a signal to the atama process of the test.
+    unsafe { libc::kill(atama.id() as i32, libc::SIGTERM) };
+    let status = atama.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(
+        !dir.join(".atama/loop.lock").exists(),
+        "the loop left its lock"
+    );
+    let (state, _) = status_in(&dir, &[]);
+    assert_eq!(state["status"], "stopped", "state was: {state}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_an_agent_before_its_next_request() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+
+    // The only reply is a command that runs until the signal. A second
+    // request would get no reply.
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && sleep 30\"}"}}]}}]}"#;
+    let (url, server) = serve(vec![reply]);
+    let (dir, job) = job_in_temp_dir(
+        "sigterm-agent",
+        &format!(
+            "```config\nlocal: model=qwen, base_url={url}\n```\n\
+             # Agent job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
+             - task=Wait.\n"
+        ),
+    );
+    let mut atama = Command::new(env!("CARGO_BIN_EXE_atama"))
+        .arg(&job)
+        .env("ATAMA_STATE_DIR", dir.join("runs"))
+        .current_dir(&dir)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !dir.join("started").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the command did not start"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: `kill` only sends a signal to the atama process of the test.
+    unsafe { libc::kill(atama.id() as i32, libc::SIGTERM) };
+    let sent = Instant::now();
+    let status = atama.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    assert!(
+        sent.elapsed() < atama::signals::GRACE,
+        "{:?}",
+        sent.elapsed()
+    );
+    assert_eq!(server.join().unwrap().len(), 1, "a second request went out");
+    let (state, _) = status_in(&dir, &[]);
+    assert_eq!(state["status"], "stopped", "state was: {state}");
+    let error = state["tasks"][0]["actions"][0]["error"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        error.contains("`agent:coder (local)` stopped by a signal"),
+        "state was: {state}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}

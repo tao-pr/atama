@@ -965,8 +965,21 @@ command runs. `main` calls `signals::install`, which handles `SIGINT`,
 1. The signal handler sets the stopping flag and writes the signal number to a pipe.
 2. A watcher thread reads the pipe and calls `signals::terminate_groups`. It sends the same signal to each running group.
 3. After `GRACE` (2 seconds), it kills the groups that still run with `SIGKILL`.
-4. It calls the function of `signals::on_stop`, if `main` set one. `main` uses it to write the `stopped` state of the run (see "Progress" above).
-5. Atama stops with the same signal, so the exit status names it.
+4. It waits until each `signals::Hold` ends, for at most `CLEANUP_GRACE` (5 seconds), with `signals::wait_for_holds`.
+5. It calls the function of `signals::on_stop`, if `main` set one. `main` uses it to write the `stopped` state of the run (see "Progress" above).
+6. Atama stops with the same signal, so the exit status names it.
+
+An action that must finish its own stop takes a hold with `signals::hold`,
+and returns soon after `signals::stopping` is true. `ClaudeAgentRun` holds
+its session, so that it sends `user.interrupt` before Atama stops, and the
+session does not run on without the job. `LongLoop::run` holds the loop,
+so that it removes `.atama/loop.lock`. It stops after a round at a signal,
+before its checks start a command. `AgentToolLoop::run_with` stops before
+each request and each tool call at a signal, with the error
+"`<label>` stopped by a signal". The executor calls `wait_if_stopping`
+before `Progress::finish`, so the state of a stopped job is `stopped`,
+also when its action returns before the watcher thread ends. A second
+signal stops Atama at once, in the signal handler.
 
 After the signal, `signals::wait_if_stopping` makes a thread that is about
 to start a command, and `main` at the end of the job, wait for the watcher
@@ -976,9 +989,12 @@ that one started. A command that started just
 before the signal also gets the signal, because each pass of
 `terminate_groups` reads the list again. The
 background commands of a bash script ignore `SIGINT`, so Ctrl-C kills them
-after `GRACE`. Tests are in `tests/signals.rs` and `tests/cli.rs`. In a
-coverage build (`cfg(coverage)`), the watcher thread writes the coverage
-data before Atama stops, so that the coverage of these tests counts.
+after `GRACE`. Tests are in `tests/signals.rs` and `tests/cli.rs`. The CLI tests stop a
+`claude-agent` action with a mock of the Managed Agents API
+(`mock_agents_api`), a long loop, an agent between two requests, and a job
+that gets two signals. In a coverage build (`cfg(coverage)`), the watcher
+thread, and the handler at a second signal, write the coverage data before
+Atama stops, so that the coverage of these tests counts.
 
 ### Token budget
 

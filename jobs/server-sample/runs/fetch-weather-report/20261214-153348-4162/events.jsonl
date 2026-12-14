@@ -1,0 +1,11 @@
+{"time":"2026-12-14T15:33:48+01:00","event":"job_started"}
+{"time":"2026-12-14T15:33:48+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-14T15:33:48+01:00","event":"task_started","task":"Prepare","attempt":1}
+{"time":"2026-12-14T15:33:48+01:00","event":"action_started","task":"Prepare","action":0}
+{"time":"2026-12-14T15:33:48+01:00","event":"action_ended","task":"Prepare","action":0,"status":"succeeded"}
+{"time":"2026-12-14T15:33:48+01:00","event":"task_ended","task":"Prepare","status":"succeeded","attempts":1}
+{"time":"2026-12-14T15:33:48+01:00","event":"task_started","task":"Download","attempt":1}
+{"time":"2026-12-14T15:33:48+01:00","event":"action_started","task":"Download","action":0}
+{"time":"2026-12-14T15:33:48+01:00","event":"action_ended","task":"Download","action":0,"status":"failed","error":"cannot read file `./missing-weather-report.json`: No such file or directory (os error 2)"}
+{"time":"2026-12-14T15:33:48+01:00","event":"task_ended","task":"Download","status":"failed","attempts":1}
+{"time":"2026-12-14T15:33:48+01:00","event":"job_ended","status":"failed"}

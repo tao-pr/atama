@@ -1,0 +1,11 @@
+{"time":"2026-12-14T15:33:38+01:00","event":"job_started"}
+{"time":"2026-12-14T15:33:38+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-14T15:33:38+01:00","event":"task_started","task":"List backups","attempt":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_started","task":"List backups","action":0}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_ended","task":"List backups","action":0,"status":"succeeded"}
+{"time":"2026-12-14T15:33:38+01:00","event":"task_ended","task":"List backups","status":"succeeded","attempts":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"task_started","task":"Report","attempt":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_started","task":"Report","action":0}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_ended","task":"Report","action":0,"status":"succeeded"}
+{"time":"2026-12-14T15:33:38+01:00","event":"task_ended","task":"Report","status":"succeeded","attempts":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"job_ended","status":"succeeded"}

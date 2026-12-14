@@ -473,6 +473,14 @@ hook), `stopped` (a signal) or `stale`. `stale` means that the state says
 `atama status` exits with 0 for a running or succeeded job, 1 for another
 job, and 2 if it finds no run.
 
+At `SIGINT` (Ctrl-C), `SIGTERM` or `SIGHUP`, Atama stops the job and its
+actions. It sends the signal on to each running command, and kills a
+command that still runs after 2 seconds. An agent stops before its next
+request or tool call. A Claude agent tells its session to stop, so the
+session does not run on and cost tokens. A long loop removes its lock
+file. Atama waits up to 5 seconds for these steps, then stops with the
+same signal. No new task starts. To stop at once, send the signal again.
+
 <details>
 <summary>The JSON of the state, and the events</summary>
 
