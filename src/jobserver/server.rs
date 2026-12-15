@@ -2,15 +2,15 @@
 //! that stop (sections 6.1 to 6.4 of the plan), and the recovery of the
 //! jobs in `running/` (section 7).
 //!
-//! The main loop has the steps 1 (reap), 2 (check `running/`), 4 (scan),
-//! 5 (start), 6 (cleanup) and 7 (log). The cancel (step 3) comes in phase
-//! 4.
+//! The main loop has the steps 1 (reap), 2 (check `running/`), 3 (cancel),
+//! 4 (scan), 5 (start), 6 (cleanup) and 7 (log).
 //!
 //! A job ends in [`JobServer::end`], for a child of the server, or in
-//! [`JobServer::end_adopted`], for a job of an earlier server. A job that
-//! failed then goes through [`JobServer::fail`], which applies
+//! [`JobServer::end_adopted`], for a job of an earlier server.
+//! [`ended_job_states`] gives its ended state: done, failed or cancelled.
+//! A job that failed then goes through [`JobServer::fail`], which applies
 //! `on_failed_job` (section 6.5 of the plan): `failed/`, a retry or a
-//! requeue.
+//! requeue. A cancelled job never gets a second attempt.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -22,10 +22,11 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Local};
 
+use super::cancel::move_cancelled;
 use super::clean::{CLEAN_INTERVAL, clean};
 use super::config::{OnFailedJob, ServerConfig};
 use super::launch::{JobProcess, LaunchSpec, Launcher};
-use super::recover::{self, Found, Processes, RunInfo, SystemProcesses};
+use super::recover::{self, Found, Processes, RunInfo, Signaler, SystemProcesses, SystemSignaler};
 use super::root::{Folder, Kind, Root, write_atomic};
 use super::schedule::{At, Schedule};
 use super::status::JobStatus;
@@ -41,12 +42,26 @@ pub const LOG_PREFIX: &str = "atama jobserver: ";
 /// The longest sleep between two looks at the stop flag.
 const STOP_CHECK: Duration = Duration::from_millis(50);
 
+/// The ended state of a job, as the folder of that state: cancelled if
+/// `cancelled`, else done if `succeeded`, else failed (section 6.3 of the
+/// plan). A cancel wins over the result of the job.
+pub fn ended_job_states(succeeded: bool, cancelled: bool) -> Folder {
+    match (cancelled, succeeded) {
+        (true, _) => Folder::Cancelled,
+        (false, true) => Folder::Done,
+        (false, false) => Folder::Failed,
+    }
+}
+
 /// A job that the server started or adopted, and that did not end yet.
 struct RunningJob {
     /// The base name of its files in `running/`, which is its job ID.
     base: String,
     handle: Handle,
     status: JobStatus,
+    /// Whether the server sent `SIGTERM` to the job for its `.cancel`
+    /// file. The server sends it once.
+    signaled: bool,
 }
 
 /// The process of a running job.
@@ -75,6 +90,7 @@ pub struct JobServer {
     clock: Box<dyn Fn() -> DateTime<FixedOffset>>,
     echo: bool,
     processes: Box<dyn Processes>,
+    signaler: Box<dyn Signaler>,
     running: Vec<RunningJob>,
     /// The pending jobs that could not move to `running/`, so that the log
     /// names each one once.
@@ -96,6 +112,7 @@ impl JobServer {
             clock: Box::new(|| Local::now().fixed_offset()),
             echo: false,
             processes: Box::new(SystemProcesses),
+            signaler: Box::new(SystemSignaler),
             running: Vec::new(),
             blocked: BTreeSet::new(),
             stuck: BTreeSet::new(),
@@ -106,6 +123,12 @@ impl JobServer {
     /// Replaces the process table, for tests.
     pub fn processes(mut self, processes: impl Processes + 'static) -> Self {
         self.processes = Box::new(processes);
+        self
+    }
+
+    /// Replaces the signals, for tests.
+    pub fn signaler(mut self, signaler: impl Signaler + 'static) -> Self {
+        self.signaler = Box::new(signaler);
         self
     }
 
@@ -168,14 +191,109 @@ impl JobServer {
         self.log(&message);
     }
 
-    /// One tick: end the jobs that stopped, check `running/`, start the
-    /// due jobs while fewer than `max_jobs_running` jobs run, and clean up
-    /// once every [`CLEAN_INTERVAL`].
+    /// One tick: end the jobs that stopped, check `running/`, cancel the
+    /// jobs with a `.cancel` file, start the due jobs while fewer than
+    /// `max_jobs_running` jobs run, and clean up once every
+    /// [`CLEAN_INTERVAL`].
     pub fn tick(&mut self) {
         self.reap();
         self.check_running();
+        self.cancel_requested();
         self.start_due();
         self.clean_if_due();
+    }
+
+    /// Step 3 of the main loop (section 8.7 of the plan): moves each
+    /// pending job with a `.cancel` file to `cancelled/`, and sends
+    /// `SIGTERM` once to each running job with a `.cancel` file. A running
+    /// job goes to `cancelled/` when it ends.
+    fn cancel_requested(&mut self) {
+        // `start_due` reports a `pending/` that does not read.
+        if let Ok(jobs) = self.root.scan(Folder::Pending) {
+            for files in jobs {
+                // A job file that you moved back to `pending/` while its
+                // process runs waits until the process ends.
+                if files.has(Kind::Job) && files.has(Kind::Cancel) && !self.is_running(&files.base)
+                {
+                    self.cancel_pending(&files.base);
+                }
+            }
+        }
+        let running = self.root.dir(Folder::Running);
+        for index in 0..self.running.len() {
+            let job = &self.running[index];
+            if job.signaled || !running.join(Kind::Cancel.file_name(&job.base)).exists() {
+                continue;
+            }
+            let (base, pid) = (job.base.clone(), job.handle.pid());
+            let sent = self.signaler.terminate_group(pid);
+            let now = (self.clock)();
+            let job = &mut self.running[index];
+            job.signaled = true;
+            job.status.cancelled_at.get_or_insert(now);
+            job.status.was.get_or_insert_with(|| "running".to_string());
+            let status = job.status.clone();
+            self.write_status(&base, &status);
+            match sent {
+                Ok(()) => {
+                    let line = format!("cancel, SIGTERM to the process group {pid}");
+                    self.append_log(&base, &running, &line);
+                    self.log(&format!("{base}: {line}"));
+                }
+                Err(error) => self.log(&format!(
+                    "{base}: cancel, cannot send SIGTERM to the process group {pid}: {error}"
+                )),
+            }
+        }
+    }
+
+    /// Moves the pending job `base` to `cancelled/`, with `was: pending`.
+    fn cancel_pending(&mut self, base: &str) {
+        let path = self
+            .root
+            .dir(Folder::Pending)
+            .join(Kind::Status.file_name(base));
+        let status = match path.exists() {
+            false => JobStatus::new(base),
+            true => JobStatus::read(&path).unwrap_or_else(|error| {
+                self.log(&format!(
+                    "{base}: {error}, so the cancel writes a new status file"
+                ));
+                JobStatus::new(base)
+            }),
+        };
+        let now = (self.clock)();
+        let key = format!("{base}.cancel");
+        match move_cancelled(
+            &self.root,
+            Folder::Pending,
+            base,
+            status,
+            now,
+            "pending",
+            "cancelled",
+        ) {
+            Ok(new_base) => {
+                self.stuck.remove(&key);
+                self.log(&format!(
+                    "{base}: cancelled while pending, moved to {}/{}",
+                    Folder::Cancelled.name(),
+                    Kind::Job.file_name(&new_base)
+                ));
+            }
+            Err(error) => self.log_once(&key, &format!("{base}: cannot cancel: {error}")),
+        }
+    }
+
+    /// Whether the job `base` in `running/` is cancelled: it has a
+    /// `.cancel` file, or its status has `cancelled_at`.
+    fn is_cancelled(&self, base: &str, status: &JobStatus) -> bool {
+        status.cancelled_at.is_some()
+            || self
+                .root
+                .dir(Folder::Running)
+                .join(Kind::Cancel.file_name(base))
+                .exists()
     }
 
     /// Step 6 of the main loop: deletes the old jobs of `done/` and
@@ -331,10 +449,12 @@ impl JobServer {
         }
         // 1. Finish a move to an ended folder.
         if let Some(ended) = status.ended_at {
-            let folder = match status.exit_code {
-                Some(0) => Folder::Done,
-                _ => Folder::Failed,
-            };
+            let cancelled = self.is_cancelled(base, &status);
+            let folder = ended_job_states(status.exit_code == Some(0), cancelled);
+            if cancelled {
+                mark_cancelled(&mut status, ended);
+                self.write_status(base, &status);
+            }
             self.move_ended(
                 base,
                 folder,
@@ -344,7 +464,8 @@ impl JobServer {
             return;
         }
 
-        // 2. The cancel comes in phase 4.
+        // 2. A cancelled job is never restarted. A process that still runs
+        // is adopted, and `cancel_requested` sends it `SIGTERM`.
         // 3 to 5. Find the PID, and adopt the process if it is the job.
         let pid_file = fs::read_to_string(running.join(Kind::Pid.file_name(base)))
             .ok()
@@ -362,12 +483,20 @@ impl JobServer {
                     "the job succeeded while no server ran, {}",
                     recover::gone(pid)
                 );
-                self.finish(base, status, Folder::Done, &line);
+                let folder = ended_job_states(true, self.is_cancelled(base, &status));
+                self.finish(base, status, folder, &line);
             }
             // 7 and 8. The job failed or was lost.
             Found::Lost { pid, run } => {
                 if let Some(run) = &run {
                     add_run(&mut status, run);
+                }
+                if self.is_cancelled(base, &status) {
+                    status.pid = pid.or(status.pid);
+                    let ended = run.and_then(|run| run.ended_at);
+                    status.ended_at = Some(ended.unwrap_or_else(|| (self.clock)()));
+                    self.finish(base, status, Folder::Cancelled, &recover::gone(pid));
+                    return;
                 }
                 self.restart(base, status, pid);
             }
@@ -391,6 +520,7 @@ impl JobServer {
             base: base.to_string(),
             handle: Handle::Adopted(pid),
             status,
+            signaled: false,
         });
     }
 
@@ -446,7 +576,9 @@ impl JobServer {
             .root
             .scan(Folder::Pending)?
             .iter()
-            .filter(|files| files.has(Kind::Job))
+            // A job with a `.cancel` file never starts, also if its cancel
+            // failed.
+            .filter(|files| files.has(Kind::Job) && !files.has(Kind::Cancel))
             .map(|files| read_entry(&self.root, files))
             .filter(|entry| entry.problem.is_none() && entry.trigger.is_some())
             .collect();
@@ -555,16 +687,13 @@ impl JobServer {
                     base,
                     handle: Handle::Child(process),
                     status,
+                    signaled: false,
                 });
             }
             Err(error) => {
                 status.ended_at = Some(now);
-                self.finish(
-                    &base,
-                    status,
-                    Folder::Failed,
-                    &format!("cannot start: {error}"),
-                );
+                let folder = ended_job_states(false, self.is_cancelled(&base, &status));
+                self.finish(&base, status, folder, &format!("cannot start: {error}"));
             }
         }
     }
@@ -581,15 +710,17 @@ impl JobServer {
         status.ended_at = Some(now);
         self.add_run_ids(&base, pid, &mut status);
         let line = format!("exit {code} after {}", took(&status, now));
-        match code {
-            0 => self.finish(&base, status, Folder::Done, &line),
-            _ => self.fail(&base, status, &line),
+        let cancelled = self.is_cancelled(&base, &status);
+        match ended_job_states(code == 0, cancelled) {
+            Folder::Failed => self.fail(&base, status, &line),
+            folder => self.finish(&base, status, folder, &line),
         }
     }
 
     /// Ends an adopted job whose process `pid` stopped. The server is not
     /// its parent, so the status of the newest run decides: `succeeded`
-    /// goes to `done/`, each other status to `failed/`.
+    /// goes to `done/`, each other status to `failed/`. A cancelled job
+    /// goes to `cancelled/`.
     fn end_adopted(&mut self, job: RunningJob, pid: u32) {
         let RunningJob {
             base, mut status, ..
@@ -603,9 +734,10 @@ impl JobServer {
             "the adopted process {pid} ended after {}, state {state}",
             took(&status, now)
         );
-        match state {
-            recover::SUCCEEDED => self.finish(&base, status, Folder::Done, &line),
-            _ => self.fail(&base, status, &line),
+        let cancelled = self.is_cancelled(&base, &status);
+        match ended_job_states(state == recover::SUCCEEDED, cancelled) {
+            Folder::Failed => self.fail(&base, status, &line),
+            folder => self.finish(&base, status, folder, &line),
         }
     }
 
@@ -614,16 +746,16 @@ impl JobServer {
     /// the end, as `exit 1 after 2m10s`.
     ///
     /// The job goes to `failed/`, unless `on_failed_job` is `retry` or
-    /// `requeue`, the job is in its first attempt, it has no `.cancel`
-    /// file, and its job file is still in `running/`. Then it gets its
-    /// second attempt: `attempt` becomes 2 and `starts` 0, so that
-    /// `max_restarts` counts again.
+    /// `requeue`, the job is in its first attempt, and its job file is
+    /// still in `running/`. Then it gets its second attempt: `attempt`
+    /// becomes 2 and `starts` 0, so that `max_restarts` counts again. A
+    /// cancelled job never comes here, because `ended_job_states` sends it
+    /// to `cancelled/`.
     fn fail(&mut self, base: &str, status: JobStatus, line: &str) {
         let running = self.root.dir(Folder::Running);
         let policy = self.config.on_failed_job;
         if policy == OnFailedJob::Ignore
             || status.attempt >= 2
-            || running.join(Kind::Cancel.file_name(base)).exists()
             || !running.join(Kind::Job.file_name(base)).exists()
         {
             self.finish(base, status, Folder::Failed, line);
@@ -698,17 +830,25 @@ impl JobServer {
     /// deletes its `.pid` file, and moves the job from `running/` to
     /// `folder`, with the end date in its name. If the job file is no
     /// longer in `running/`, the job stays where it is (section 3.7 of the
-    /// plan).
-    fn finish(&mut self, base: &str, status: JobStatus, folder: Folder, line: &str) {
+    /// plan). A job that goes to `cancelled/` gets `cancelled_at` and
+    /// `was: running`, and `, cancelled` at the end of `line`.
+    fn finish(&mut self, base: &str, mut status: JobStatus, folder: Folder, line: &str) {
         let running = self.root.dir(Folder::Running);
         if !running.join(Kind::Job.file_name(base)).exists() {
             self.finish_elsewhere(base, &status, line);
             return;
         }
-        self.write_status(base, &status);
-        self.append_log(base, &running, line);
         let ended = status.ended_at.unwrap_or_else(|| (self.clock)());
-        self.move_ended(base, folder, ended, line);
+        let line = match folder {
+            Folder::Cancelled => {
+                mark_cancelled(&mut status, ended);
+                format!("{line}, cancelled")
+            }
+            _ => line.to_string(),
+        };
+        self.write_status(base, &status);
+        self.append_log(base, &running, &line);
+        self.move_ended(base, folder, ended, &line);
     }
 
     /// Ends a job whose job file you moved out of `running/` while it ran.
@@ -736,6 +876,12 @@ impl JobServer {
             self.append_log(base, &dir, line);
         }
         self.delete_pid(base, folder);
+        // The job ended, so its cancel is over. In `pending/`, the
+        // `.cancel` file follows the job file, and the next tick cancels
+        // the pending job.
+        if folder.is_ended() {
+            self.delete(base, Folder::Running, Kind::Cancel);
+        }
         self.log(&format!(
             "{base}: {line}, but its job file is in {}/, so the server moves nothing",
             folder.name()
@@ -753,6 +899,9 @@ impl JobServer {
         match self.root.move_job(Folder::Running, base, folder, &new_base) {
             Ok(()) => {
                 self.stuck.remove(base);
+                // The `.cancel` file moved with the job, and its work is
+                // done.
+                self.delete(&new_base, folder, Kind::Cancel);
                 self.log(&format!(
                     "{base}: {line}, moved to {}/{}",
                     folder.name(),
@@ -784,12 +933,18 @@ impl JobServer {
     /// Deletes the `.pid` file of the job `base` in `folder`, if it is
     /// there.
     fn delete_pid(&self, base: &str, folder: Folder) {
-        let pid_path = self.root.dir(folder).join(Kind::Pid.file_name(base));
-        let deleted = fs::remove_file(&pid_path).or_else(|error| match error.kind() {
+        self.delete(base, folder, Kind::Pid);
+    }
+
+    /// Deletes the file of `kind` of the job `base` in `folder`, if it is
+    /// there.
+    fn delete(&self, base: &str, folder: Folder, kind: Kind) {
+        let path = self.root.dir(folder).join(kind.file_name(base));
+        let deleted = fs::remove_file(&path).or_else(|error| match error.kind() {
             ErrorKind::NotFound => Ok(()),
             _ => Err(error),
         });
-        self.report(base, &pid_path, deleted);
+        self.report(base, &path, deleted);
     }
 
     /// Writes the status file of the job `base` in `running/`.
@@ -848,6 +1003,13 @@ fn took(status: &JobStatus, now: DateTime<FixedOffset>) -> String {
     status.started_at.map_or("-".to_string(), |started| {
         format_span((now - started).num_seconds())
     })
+}
+
+/// Sets `cancelled_at` to `ended` and `was` to `running`, if `status` has
+/// none, for a running job that goes to `cancelled/`.
+fn mark_cancelled(status: &mut JobStatus, ended: DateTime<FixedOffset>) {
+    status.cancelled_at.get_or_insert(ended);
+    status.was.get_or_insert_with(|| "running".to_string());
 }
 
 /// Adds the ID of `run` to the run IDs of `status`.

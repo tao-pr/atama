@@ -597,9 +597,9 @@ write the files of the root.
    `max_restarts:` times (default 3), and then moves it to `failed/`.
 6. Once an hour, the server deletes the jobs of `done/` and `cancelled/`
    that are older than 30 days, by default.
-
-Cancel is in the diagram but not in Atama yet. It comes in a later
-phase.
+7. `atama jobserver cancel <id>` moves a pending job to `cancelled/`, or
+   stops a running job, which then goes to `cancelled/`. A cancelled job
+   does not run again (see "Cancel a job" below).
 
 ### End of a job
 
@@ -639,6 +639,43 @@ with a line such as `atama jobserver: exit 1 after 2m10s, retry (attempt
 A restart after a lost process is not an attempt. So a job that the
 server restarted after a crash still gets its retry.
 
+A cancelled job goes to `cancelled/` at each of these ends, also after
+exit status 0. It never gets a second attempt, and the server never
+restarts it after a lost process. Its log line ends with `, cancelled`.
+
+### Cancel a job
+
+```sh
+# Cancel a job, and wait until it is in cancelled/
+atama jobserver cancel report
+
+# Only ask for the cancel, and return at once
+atama jobserver cancel report --no-wait
+
+# Cancel each pending and running job (needs jq)
+jobs/scripts/cancel_all_jobs.sh [--pending | --running] [--root <dir>]
+```
+
+`cancel` makes the empty file `<id>.cancel` next to the job file. The
+server reads it at its next tick:
+
+- A pending job goes to `cancelled/` at once. Its status file has
+  `was: pending` and `cancelled_at`.
+- A running job gets `SIGTERM` to its process group, once. It stops as
+  with a Ctrl-C of `atama run`, and goes to `cancelled/` when it ends. Its
+  status file has `was: running`.
+
+If no server runs, `cancel` does the work of the server itself. It holds
+the lock of the server for that time, so no server starts in the middle.
+For a running job, it sends `SIGTERM` and waits until the process ends.
+
+`cancel` waits at most 30 seconds, and prints the new name of the job.
+The exit status is 0 when the job is in `cancelled/`, and 2 if no job has
+the ID. It is 1 for a job that already ended, for a job that ended in
+`done/` or `failed/` before the cancel, and after 30 seconds. After 30
+seconds, the `.cancel` file stays, so the server finishes the cancel
+later.
+
 ### Commands
 
 | Command | What it does |
@@ -650,6 +687,7 @@ server restarted after a crash still gets its retry.
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
 | `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
+| `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
 | `atama jobserver stop` | Stops the server of the root. The jobs go on. |
 
 Each `atama jobserver` command takes `--root <dir>`.
@@ -672,6 +710,9 @@ atama jobserver ps --tree --watch
 
 # Follow the log of a job until it ends
 atama jobserver logs report -f
+
+# Cancel a job
+atama jobserver cancel report
 
 # Stop the server (from another terminal)
 atama jobserver stop

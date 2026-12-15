@@ -56,6 +56,16 @@ impl Folder {
     }
 }
 
+/// The third line of the lock file while `atama jobserver cancel` holds
+/// the lock (section 5 of the plan). The server writes two lines.
+pub const CANCEL_LINE: &str = "cancel";
+
+/// Whether `text`, the text of a lock file, is the lock of `cancel`: its
+/// third line is [`CANCEL_LINE`].
+pub fn is_cancel(text: &str) -> bool {
+    text.lines().nth(2).map(str::trim) == Some(CANCEL_LINE)
+}
+
 /// A kind of file of a job. The order is the order of a move: the job
 /// file moves last (see [`Kind::MOVE_ORDER`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

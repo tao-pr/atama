@@ -824,9 +824,10 @@ the launcher, the main loop, `atama jobserver start` and `stop`. Phase 3
 is done: the recovery of the jobs in `running/`. Phase 5 is done:
 `atama jobserver ps`, `atama jobserver logs` and the cleanup of `done/`
 and `cancelled/`. Phase 4 is in progress: `on_failed_job` works (steps 1
-and 2), and `logs --follow` follows a requeued job (step 7). `cancel`
-and `stop --jobs` come next. `lock.rs`,
-`launch.rs`, `recover.rs` and `server.rs` are for Unix only
+and 2), the cancel works (steps 3 to 5: `ended_job_states`, step 3 of
+the main loop and `atama jobserver cancel`), and `logs --follow` follows
+a requeued job (step 7). `stop --jobs` (step 6) comes next. `cancel.rs`,
+`lock.rs`, `launch.rs`, `recover.rs` and `server.rs` are for Unix only
 (`#[cfg(unix)]`).
 
 The code is in `src/jobserver.rs` and `src/jobserver/`:
@@ -861,6 +862,9 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   close-on-exec, so a job does not keep the lock. `holder` gives the PID
   of the server only if a process holds the lock. `stop` calls a signal
   function (`terminate` in `main`) and waits for the lock.
+  `ServerLock::acquire_for_cancel` takes the lock for `cancel`, with the
+  third line `cancel` (`root::CANCEL_LINE`, `root::is_cancel`). `holder`
+  and `view::server_state` see no server in such a lock file.
 - `launch.rs` has the `Launcher` and `JobProcess` traits, and
   `ProcessLauncher`, which starts `<exe> run <job file> <args>` in
   `workdir`, with the log as stdout and stderr, `ATAMA_STATE_DIR`, and
@@ -872,11 +876,27 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   started before the job, because it belongs to an earlier job with the
   same ID. `examine` gives a `Found`: `Adopt` if the process exists, its
   command line names `running/<id>.md`, and the run names no other PID.
-  Else `Succeeded` or `Lost`.
+  Else `Succeeded` or `Lost`. It also has the `Signaler` trait
+  (`terminate_group`) and `SystemSignaler`, which sends `SIGTERM` to the
+  process group `-<pid>`. It refuses PID 0 and 1, because `kill(-1)`
+  reaches each process of the user, and the sample root has jobs with
+  PID 1. `JobServer::signaler` replaces it in tests.
 - `server.rs` has `JobServer`. `start_up` makes the folders and calls
   `check_running`, step 2 of the main loop. `tick` reaps the jobs that
-  ended, calls `check_running`, and starts the due jobs of `pending/`
-  while fewer than `max_jobs_running` run. A running job has a `Handle`:
+  ended, calls `check_running`, calls `cancel_requested`, and starts the
+  due jobs of `pending/` while fewer than `max_jobs_running` run.
+  `cancel_requested` (step 3) moves each pending job with a `.cancel`
+  file to `cancelled/` with `cancel::move_cancelled`, and sends `SIGTERM`
+  once to each running job with a `.cancel` file (`RunningJob::signaled`).
+  It sets `cancelled_at` and `was: running` in the status file then.
+  `queue` skips a pending job with a `.cancel` file. `ended_job_states`
+  gives the ended state of a job as its folder: cancelled if
+  `is_cancelled` (a `.cancel` file in `running/`, or `cancelled_at` in the
+  status), else done or failed. `end`, `end_adopted`, a failed start in
+  `launch`, and steps 1, 6 and 7 of `recover` use it, so a cancelled job
+  never reaches `fail` or `restart`. `finish` gives a cancelled job
+  `cancelled_at`, `was: running` and `, cancelled` at the end of the log
+  line, and `move_ended` deletes the `.cancel` file after the move. A running job has a `Handle`:
   `Child`, which `try_wait` reaps, or `Adopted`, which ends when
   `Processes::alive` is false. `reap` finds all jobs that ended first,
   and then ends them, so that a job that a retry starts again is not
@@ -890,7 +910,7 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
 
   Each failure goes to `fail`, which applies `on_failed_job`
   (`OnFailedJob`, plan 6.5). The job goes to `failed/` with `ignore`,
-  with `attempt` 2, with a `.cancel` file, or if its job file left
+  with `attempt` 2, or if its job file left
   `running/`. Else `attempt` becomes 2 and `starts` 0. `retry` appends
   the log line, deletes the `.pid` file, and calls `launch` again. It
   writes no status file before the launch, because a status file with
@@ -919,6 +939,19 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   `runs/<id>/`. Each error of a file goes to the log of the server
   (`report`), and the job goes on. The builder methods `clock` and `echo`
   replace parts in tests.
+- `cancel.rs` has `cancel` for `atama jobserver cancel <id> [--no-wait]`.
+  It makes `<id>.cancel` next to the job file. If no server runs, it
+  takes the lock with `acquire_for_cancel`, and does the cancel itself
+  (`cancel_alone`): a pending job moves at once, and for a running job,
+  `recover::examine` finds the process, `SIGTERM` goes to its group, and
+  `cancel` waits until it ends. Else it waits until the server moved the
+  job out of `pending/` and `running/`, and names the newest ended job of
+  the ID. `CANCEL_WAIT` is 30 seconds. `CancelError::exit_code` gives 2
+  for an unknown ID, else 1. `move_cancelled` writes the status file with
+  `cancelled_at` and `was`, appends the log line, deletes the `.pid` file,
+  moves the job to `cancelled/` and deletes the `.cancel` file.
+  `Canceller` holds the clock, the sleep, the process table, the signaler
+  and the wait, so that tests replace them.
 - `submit.rs` has `submit`. It parses the job, makes the ID with
   `Root::free_id`, writes the job file with `write_new`, and writes the
   schedule file last.
@@ -958,7 +991,7 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   server.
 
 `main` has `Command::Jobserver` with `JobserverCommand::Start`, `Stop`,
-`Submit`, `List`, `Ps` and `Logs`. `ps <id>` and `logs <id>` give exit
+`Submit`, `List`, `Ps`, `Logs` and `Cancel`. `ps <id>` and `logs <id>` give exit
 status 2 if no job has the ID. `ps <id>` gives 1 for a job that does not
 run. `logs --follow` gives 0 for a job that ends in `done/`, else 1. `list` shows the settings on its second line
 (`Listing::settings`). `start` makes the root absolute first, because a job runs in
@@ -969,16 +1002,19 @@ Tests are in `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`,
 `tests/jobserver_view.rs`, `tests/jobserver_config.rs`,
 `tests/jobserver_lock.rs`, `tests/jobserver.rs`,
 `tests/jobserver_recover.rs`, `tests/jobserver_ps.rs`,
-`tests/jobserver_logs.rs`, `tests/jobserver_clean.rs` and
-`tests/jobserver_failed.rs`, each with its
+`tests/jobserver_logs.rs`, `tests/jobserver_clean.rs`,
+`tests/jobserver_failed.rs` and `tests/jobserver_cancel.rs`, each with its
 own temporary root. `tests/jobserver_logs.rs` runs `follow` with a fake
 sleep that moves the job. `tests/jobserver_clean.rs` makes directories
 read-only to test the errors, and skips that test as the root user.
 `tests/jobserver_support/mod.rs` has the fake launcher, the fake process
-table (`FakeProcesses`, empty at first), the fake clock and `Setup`.
+table (`FakeProcesses`, empty at first), the fake signaler
+(`FakeSignaler`), the fake clock and `Setup`. `Setup` gives each server
+the fake signaler, so that no test sends `SIGTERM` to a fake PID.
 `tests/jobserver.rs` runs the loop with them, and runs `ProcessLauncher`
 with the `atama` binary of the build. `tests/jobserver_recover.rs` tests
-the recovery, and `tests/jobserver_failed.rs` tests `on_failed_job`. Tests of the subcommands are in `tests/cli.rs`. They also run
+the recovery, `tests/jobserver_failed.rs` tests `on_failed_job`, and
+`tests/jobserver_cancel.rs` tests the cancel and `cancel`. Tests of the subcommands are in `tests/cli.rs`. They also run
 a real server, and kill one with `SIGKILL` to make sure that a job does
 not keep the lock, and that the next server adopts the job. One test runs
 `ps`, `ps --watch` and `logs --follow` on a real job that waits for a

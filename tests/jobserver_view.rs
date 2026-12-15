@@ -481,3 +481,21 @@ fn list_shows_the_settings_of_jobserver_conf() {
             .contains("`poll: never`")
     );
 }
+
+/// A server without a start time in its lock file, and a running job with
+/// a problem. Before, only CLI tests that read a lock file during its write
+/// reached these lines.
+#[test]
+fn list_shows_a_server_without_a_start_time_and_the_problem_of_a_running_job() {
+    let root = temp_root("problem");
+    fs::write(root.lock_file(), "9001\n").unwrap();
+    write(&root, Folder::Running, "broken.md", "no title\n");
+    status(&root, Folder::Running, "broken", |s| {
+        s.started_at = Some(now());
+    });
+    let listing = collect(&root, |pid| pid == 9001).unwrap();
+    let text = render(&listing, now(), 10, false);
+
+    assert!(text.contains("running  PID 9001  root "), "{text}");
+    assert!(text.contains("-  (invalid job: line 1:"), "{text}");
+}

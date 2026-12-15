@@ -8,6 +8,7 @@
 //! the job, moves it to an ended folder, or starts it again.
 
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::process::Command;
 
@@ -44,6 +45,35 @@ impl Processes for SystemProcesses {
             .ok()?;
         let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
         (output.status.success() && !text.is_empty()).then_some(text)
+    }
+}
+
+/// Sends `SIGTERM` to the process group of a job, so that tests can give
+/// a fake one. The PID of `atama run` is also the ID of its process group
+/// (section 2.2 of the plan, decision 4).
+pub trait Signaler {
+    /// Sends `SIGTERM` to the process group `pid`.
+    fn terminate_group(&self, pid: u32) -> io::Result<()>;
+}
+
+/// The signals of the system: `kill(-pid, SIGTERM)`.
+pub struct SystemSignaler;
+
+impl Signaler for SystemSignaler {
+    fn terminate_group(&self, pid: u32) -> io::Result<()> {
+        let group = i32::try_from(pid).map_err(io::Error::other)?;
+        // `kill(-1)` reaches each process of the user, and `kill(0)` the
+        // group of the caller. No job has such a PID.
+        if group <= 1 {
+            return Err(io::Error::other(format!(
+                "{pid} is not the process group of a job"
+            )));
+        }
+        // SAFETY: `kill` only sends a signal.
+        match unsafe { libc::kill(-group, libc::SIGTERM) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
     }
 }
 

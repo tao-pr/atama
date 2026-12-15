@@ -254,8 +254,9 @@ fn a_job_with_a_cancel_file_gets_no_second_attempt() {
     s.jobs.exit("report", 1);
     s.server.tick();
 
+    // A cancelled job goes to `cancelled/`, not to `failed/`.
     assert_eq!(s.jobs.started(), ["report"]);
-    assert_eq!(s.status(Folder::Failed, &s.ended("report")).attempt, 1);
+    assert_eq!(s.status(Folder::Cancelled, &s.ended("report")).attempt, 1);
 }
 
 #[test]

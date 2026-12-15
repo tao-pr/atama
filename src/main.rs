@@ -64,6 +64,20 @@ enum JobserverCommand {
     Ps(PsArgs),
     /// Print the log of a job: its output and the lines of the server
     Logs(LogsArgs),
+    /// Cancel a job: remove a pending job from the queue, or stop a running
+    /// job. The job goes to cancelled/ and does not run again
+    Cancel(CancelArgs),
+}
+
+#[derive(Args, Debug)]
+struct CancelArgs {
+    /// The ID of the job
+    id: String,
+
+    /// Return after the request, and do not wait until the job is in
+    /// cancelled/
+    #[arg(long)]
+    no_wait: bool,
 }
 
 #[derive(Args, Debug)]
@@ -428,7 +442,47 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
         }
         JobserverCommand::Ps(args) => jobserver_ps(&root, &args),
         JobserverCommand::Logs(args) => jobserver_logs(&root, &args),
+        JobserverCommand::Cancel(args) => jobserver_cancel(&root, &args),
     }
+}
+
+/// Cancels a job of `root`. The exit status is 0 when the job is in
+/// `cancelled/`, or after the request with `--no-wait`. It is 2 if no job
+/// has the ID, else 1.
+#[cfg(unix)]
+fn jobserver_cancel(root: &Root, args: &CancelArgs) -> ExitCode {
+    use jobserver::cancel::{self, CANCEL_INTERVAL, CANCEL_WAIT, Cancelled, Canceller};
+    use jobserver::recover::{SystemProcesses, SystemSignaler};
+
+    let clock = || chrono::Local::now().fixed_offset();
+    let mut sleep = || std::thread::sleep(CANCEL_INTERVAL);
+    let parts = Canceller {
+        clock: &clock,
+        sleep: &mut sleep,
+        processes: &SystemProcesses,
+        signaler: &SystemSignaler,
+        wait: CANCEL_WAIT,
+    };
+    match cancel::cancel(root, &args.id, args.no_wait, parts) {
+        Ok(Cancelled::Moved(base)) => {
+            println!("{}: cancelled, moved to cancelled/{base}.md", args.id);
+            ExitCode::SUCCESS
+        }
+        Ok(Cancelled::Requested(folder)) => {
+            println!("{}: cancel requested in {}/", args.id, folder.name());
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            print_error(&err.to_string());
+            ExitCode::from(err.exit_code())
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn jobserver_cancel(_root: &Root, _args: &CancelArgs) -> ExitCode {
+    print_error("the job server runs only on Unix");
+    ExitCode::FAILURE
 }
 
 /// Prints the running jobs of `root`. The exit status is 0, or for

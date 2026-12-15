@@ -550,3 +550,14 @@ fn the_system_process_table_reads_ps() {
     assert!(!processes.alive(pid));
     assert_eq!(processes.command(pid), None);
 }
+
+#[test]
+fn the_system_signaler_never_signals_group_0_or_1() {
+    use atama::jobserver::recover::{Signaler, SystemSignaler};
+    for pid in [0, 1, u32::MAX] {
+        assert!(SystemSignaler.terminate_group(pid).is_err(), "{pid}");
+    }
+    // A process group that does not exist.
+    let error = SystemSignaler.terminate_group(i32::MAX as u32).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(libc::ESRCH));
+}

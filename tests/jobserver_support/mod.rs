@@ -1,6 +1,6 @@
 //! Helpers of the tests of the server: a fake launcher, a fake process
-//! table, a fake clock and a test root. `tests/jobserver.rs` and
-//! `tests/jobserver_recover.rs` use them.
+//! table, a fake signaler, a fake clock and a test root. The tests of the
+//! server and of `cancel` use them.
 #![allow(dead_code)]
 
 use std::cell::Cell;
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use atama::jobserver::launch::{JobProcess, LaunchSpec, Launcher};
-use atama::jobserver::recover::Processes;
+use atama::jobserver::recover::{Processes, Signaler};
 use atama::jobserver::server::JobServer;
 use atama::jobserver::{Folder, JobStatus, Root, ServerConfig};
 use chrono::{DateTime, FixedOffset, Local};
@@ -43,6 +43,45 @@ impl Processes for FakeProcesses {
 
     fn command(&self, pid: u32) -> Option<String> {
         self.table.lock().unwrap().get(&pid).cloned()
+    }
+}
+
+/// A fake signaler: it records the process groups that got `SIGTERM`, and
+/// sends no signal. With `ends`, the process leaves that process table, as
+/// a job that stops at once. With `fail`, each signal fails.
+#[derive(Clone, Default)]
+pub struct FakeSignaler {
+    pub sent: Arc<Mutex<Vec<u32>>>,
+    pub ends: Arc<Mutex<Option<FakeProcesses>>>,
+    pub fail: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeSignaler {
+    pub fn sent(&self) -> Vec<u32> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    /// Ends the process in `processes` at its signal.
+    pub fn ends(&self, processes: &FakeProcesses) {
+        *self.ends.lock().unwrap() = Some(processes.clone());
+    }
+
+    /// Makes each signal fail with `error`.
+    pub fn fail(&self, error: &str) {
+        *self.fail.lock().unwrap() = Some(error.to_string());
+    }
+}
+
+impl Signaler for FakeSignaler {
+    fn terminate_group(&self, pid: u32) -> io::Result<()> {
+        self.sent.lock().unwrap().push(pid);
+        if let Some(error) = self.fail.lock().unwrap().as_ref() {
+            return Err(io::Error::other(error.clone()));
+        }
+        if let Some(processes) = self.ends.lock().unwrap().as_ref() {
+            processes.end(pid);
+        }
+        Ok(())
     }
 }
 
@@ -131,6 +170,7 @@ pub struct Setup {
     pub jobs: Jobs,
     pub clock: Rc<Cell<DateTime<FixedOffset>>>,
     pub processes: FakeProcesses,
+    pub signaler: FakeSignaler,
 }
 
 pub fn setup(name: &str, max_jobs_running: usize, fail: Option<&str>) -> Setup {
@@ -156,15 +196,19 @@ pub fn setup_with(name: &str, config: ServerConfig, fail: Option<&str>) -> Setup
     };
     let now = clock.clone();
     let processes = FakeProcesses::default();
+    // No test sends a real signal: a fake PID can be a real process.
+    let signaler = FakeSignaler::default();
     let server = JobServer::new(Root::new(&dir), config, Box::new(launcher))
         .clock(move || now.get())
-        .processes(processes.clone());
+        .processes(processes.clone())
+        .signaler(signaler.clone());
     Setup {
         root,
         server,
         jobs,
         clock,
         processes,
+        signaler,
     }
 }
 

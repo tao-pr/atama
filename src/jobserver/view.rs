@@ -187,12 +187,17 @@ impl Listing {
 }
 
 /// The state of the server from the lock file of `root`: its first line
-/// is the PID, and its second line the start time. `alive` asks whether a
+/// is the PID, and its second line the start time. A third line `cancel`
+/// is the lock of `cancel`, not of a server. `alive` asks whether a
 /// process exists, as `progress::process_alive` does.
 pub fn server_state(root: &Root, alive: impl Fn(u32) -> bool) -> Server {
     let Ok(text) = fs::read_to_string(root.lock_file()) else {
         return Server::NotRunning;
     };
+    // `cancel` holds the lock for a moment while no server runs.
+    if super::root::is_cancel(&text) {
+        return Server::NotRunning;
+    }
     let mut lines = text.lines();
     let Some(pid) = lines
         .next()

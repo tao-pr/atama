@@ -8,9 +8,12 @@
 //! job ([`launch`]) and the main loop ([`server`]). Phase 3 is the
 //! recovery of the jobs in `running/` ([`recover`]). Phase 5 is the
 //! views: `atama jobserver ps` ([`ps`]), `atama jobserver logs`
-//! ([`logs`]), and the cleanup of the old jobs ([`clean`]). The server
+//! ([`logs`]), and the cleanup of the old jobs ([`clean`]). Phase 4 adds
+//! `atama jobserver cancel` ([`cancel`]). The server
 //! uses `flock`, `setsid` and signals, so it is for Unix only.
 
+#[cfg(unix)]
+pub mod cancel;
 pub mod clean;
 pub mod config;
 #[cfg(unix)]

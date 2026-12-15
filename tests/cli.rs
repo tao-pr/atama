@@ -1362,6 +1362,123 @@ fn jobserver_runs_the_queue_until_stop() {
     assert!(job_log.contains("| hello"), "{job_log}");
 }
 
+/// `cancel` without a server moves a pending job to cancelled/, and gives
+/// exit status 1 for a job that ended and 2 for an unknown ID.
+#[cfg(unix)]
+#[test]
+fn jobserver_cancel_moves_a_pending_job_without_a_server() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-cancel-pending",
+        "# Quick job\n\n## Step\n\n- actions:\n  - bash echo hello\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+
+    let output = run_jobserver(&["--root", &root, "cancel", "quick-job"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.starts_with("quick-job: cancelled, moved to cancelled/"),
+        "{stdout}"
+    );
+    assert!(names(&root_dir.join("pending")).is_empty());
+    let cancelled = names(&root_dir.join("cancelled"));
+    assert!(
+        cancelled.iter().any(|n| n.ends_with("-quick-job.md")),
+        "{cancelled:?}"
+    );
+    assert!(
+        !cancelled.iter().any(|n| n.ends_with(".cancel")),
+        "{cancelled:?}"
+    );
+
+    let output = run_jobserver(&["--root", &root, "list"]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("CANCELLED  ID"), "{text}");
+    assert!(text.contains("pending"), "{text}");
+
+    let output = run_jobserver(&["--root", &root, "cancel", "quick-job"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("quick-job already ended, in cancelled/"),
+        "{stderr}"
+    );
+
+    let output = run_jobserver(&["--root", &root, "cancel", "nothing"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no job has the ID nothing"), "{stderr}");
+
+    let output = run_jobserver(&["--root", &root, "cancel", "nothing", "--no-wait"]);
+    assert_eq!(output.status.code(), Some(2));
+
+    // `--no-wait` only makes the `.cancel` file.
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    let output = run_jobserver(&["--root", &root, "cancel", "quick-job", "--no-wait"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "quick-job: cancel requested in pending/\n");
+    assert!(root_dir.join("pending/quick-job.cancel").exists());
+    assert!(root_dir.join("pending/quick-job.md").exists());
+}
+
+/// `cancel` with a real server stops a running job, and waits until the
+/// server moved it to cancelled/.
+#[cfg(unix)]
+#[test]
+fn jobserver_cancel_stops_a_running_job_through_the_server() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-cancel-running",
+        "# Slow job\n\n## Step\n\n- actions:\n  - bash sleep 30\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+    let mut server = start_server(&root, &["--poll", "1s"]);
+    wait_until("the job runs", || {
+        root_dir.join("running/slow-job.pid").exists()
+    });
+
+    let started = std::time::Instant::now();
+    let output = run_jobserver(&["--root", &root, "cancel", "slow-job"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.starts_with("slow-job: cancelled, moved to cancelled/"),
+        "{stdout}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+
+    let cancelled = root_dir.join("cancelled");
+    let base = names(&cancelled)
+        .into_iter()
+        .find(|name| name.ends_with("-slow-job.status.json"))
+        .unwrap();
+    let status: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(cancelled.join(&base)).unwrap()).unwrap();
+    assert_eq!(status["was"], "running");
+    assert!(status["cancelled_at"].is_string(), "{status}");
+    let log = fs::read_to_string(cancelled.join(base.replace(".status.json", ".log"))).unwrap();
+    assert!(
+        log.contains("atama jobserver: cancel, SIGTERM to the process group"),
+        "{log}"
+    );
+    assert!(log.contains(", cancelled\n"), "{log}");
+
+    run_jobserver(&["--root", &root, "stop"]);
+    server.0.wait().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn jobserver_a_new_server_adopts_the_job_of_a_killed_server() {

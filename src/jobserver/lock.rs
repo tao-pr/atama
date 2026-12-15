@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset};
 
-use super::root::Root;
+use super::root::{CANCEL_LINE, Root, is_cancel};
 use crate::progress::timestamp;
 
 /// The time that `start` tries the lock again, because `cancel` can hold
@@ -42,6 +42,25 @@ impl ServerLock {
         now: DateTime<FixedOffset>,
         wait: Duration,
     ) -> Result<Self, String> {
+        Self::take(root, now, wait, "")
+    }
+
+    /// Takes the lock of `root` for `atama jobserver cancel`, which does
+    /// the work of the server while no server runs (section 8.7 of the
+    /// plan). It tries again for up to [`LOCK_WAIT`]. The file gets the
+    /// third line [`CANCEL_LINE`], so `holder`, `list` and `ps` see no
+    /// server.
+    pub fn acquire_for_cancel(root: &Root, now: DateTime<FixedOffset>) -> Result<Self, String> {
+        Self::take(root, now, LOCK_WAIT, &format!("{CANCEL_LINE}\n"))
+    }
+
+    /// Takes the lock, and writes the PID, `now` and `extra`.
+    fn take(
+        root: &Root,
+        now: DateTime<FixedOffset>,
+        wait: Duration,
+        extra: &str,
+    ) -> Result<Self, String> {
         let path = root.lock_file();
         let error = |e: io::Error| format!("cannot lock {}: {e}", path.display());
         // No `truncate`: the file holds the PID of a server that can still
@@ -56,9 +75,16 @@ impl ServerLock {
         let start = Instant::now();
         while !try_lock(&file, libc::LOCK_EX).map_err(error)? {
             if start.elapsed() >= wait {
-                let pid = read_pid(&mut file).map_or("?".to_string(), |pid| pid.to_string());
+                let (pid, cancel) = read_lock(&mut file)
+                    .map_or(("?".to_string(), false), |(pid, cancel)| {
+                        (pid.to_string(), cancel)
+                    });
+                let holder = match cancel {
+                    true => "atama jobserver cancel",
+                    false => "another job server",
+                };
                 return Err(format!(
-                    "another job server runs with PID {pid} for {}",
+                    "{holder} runs with PID {pid} for {}",
                     root.path().display()
                 ));
             }
@@ -66,7 +92,7 @@ impl ServerLock {
         }
         file.set_len(0).map_err(error)?;
         file.rewind().map_err(error)?;
-        let text = format!("{}\n{}\n", std::process::id(), timestamp(now));
+        let text = format!("{}\n{}\n{extra}", std::process::id(), timestamp(now));
         file.write_all(text.as_bytes()).map_err(error)?;
         file.flush().map_err(error)?;
         Ok(ServerLock { file })
@@ -81,14 +107,17 @@ impl ServerLock {
 /// The PID of the server that holds the lock of `root`, or `None` if no
 /// server holds it. Unlike the PID check of `list`, a dead server or a new
 /// process with the same PID does not count, so `stop` never signals
-/// another process.
+/// another process. A `cancel` that holds the lock is not a server.
 pub fn holder(root: &Root) -> Option<u32> {
     let mut file = File::open(root.lock_file()).ok()?;
     match try_lock(&file, libc::LOCK_SH) {
         // This process got the lock, so no server holds it. Closing the
         // file releases it.
         Ok(true) | Err(_) => None,
-        Ok(false) => read_pid(&mut file),
+        Ok(false) => match read_lock(&mut file)? {
+            (_, true) => None,
+            (pid, false) => Some(pid),
+        },
     }
 }
 
@@ -140,10 +169,12 @@ fn try_lock(file: &File, operation: i32) -> io::Result<bool> {
     }
 }
 
-/// The PID on the first line of the lock file.
-fn read_pid(file: &mut File) -> Option<u32> {
+/// The PID on the first line of the lock file, and whether its third
+/// line is [`CANCEL_LINE`].
+fn read_lock(file: &mut File) -> Option<(u32, bool)> {
     let mut text = String::new();
     file.rewind().ok()?;
     file.read_to_string(&mut text).ok()?;
-    text.lines().next()?.trim().parse().ok()
+    let pid = text.lines().next()?.trim().parse().ok()?;
+    Some((pid, is_cancel(&text)))
 }
