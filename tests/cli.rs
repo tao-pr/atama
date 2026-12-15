@@ -1479,6 +1479,105 @@ fn jobserver_cancel_stops_a_running_job_through_the_server() {
     server.0.wait().unwrap();
 }
 
+/// `SIGTERM` and `SIGINT` make a real server cancel its running job, keep
+/// its pending job, and stop.
+#[cfg(unix)]
+#[test]
+fn jobserver_cancels_the_running_jobs_at_a_signal() {
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let (dir, job) = job_in_temp_dir(
+            &format!("jobserver-signal-{signal}"),
+            "# Slow job\n\n## Step\n\n- actions:\n  - bash sleep 30\n",
+        );
+        let root_dir = dir.join("root");
+        let root = root_dir.display().to_string();
+        run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
+        let mut server = start_server(&root, &[]);
+        let pid_file = root_dir.join("running/slow-job.pid");
+        wait_until("the job runs", || pid_file.exists());
+        let pid: u32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        run_jobserver(&["--root", &root, "submit", &job, "--at", "2099-01-01 00:00"]);
+
+        // SAFETY: `kill` only sends a signal, to the server of this test.
+        assert_eq!(unsafe { libc::kill(server.0.id() as i32, signal) }, 0);
+        assert!(server.0.wait().unwrap().success());
+
+        assert!(!atama::progress::process_alive(pid), "signal {signal}");
+        assert!(names(&root_dir.join("running")).is_empty());
+        let cancelled = names(&root_dir.join("cancelled"));
+        assert!(
+            cancelled.iter().any(|n| n.ends_with("-slow-job.md")),
+            "{cancelled:?}"
+        );
+        let pending = names(&root_dir.join("pending"));
+        assert_eq!(pending.len(), 2, "{pending:?}");
+    }
+}
+
+/// A second signal ends the wait of a stopping server. The `.cancel` file
+/// of the job stays for the next server.
+#[cfg(unix)]
+#[test]
+fn jobserver_stops_at_once_at_a_second_signal() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-second-signal",
+        "# Stubborn job\n\n## Step\n\n- actions:\n  - bash ./stubborn.sh\n",
+    );
+    let script = dir.join("stubborn.sh");
+    fs::write(
+        &script,
+        "#!/bin/bash\ntrap '' TERM\ntouch started\nsleep 30\n",
+    )
+    .unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&script, executable).unwrap();
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    let workdir = dir.display().to_string();
+    run_jobserver(&[
+        "--root",
+        &root,
+        "submit",
+        &job,
+        "--at",
+        "now",
+        "--workdir",
+        &workdir,
+    ]);
+    let mut server = start_server(&root, &[]);
+    wait_until("the command runs", || dir.join("started").exists());
+    let log = || fs::read_to_string(root_dir.join("jobserver.log")).unwrap_or_default();
+
+    // Atama kills the command only after `GRACE`, so the job still runs at
+    // the second signal.
+    // SAFETY: `kill` only sends a signal, to the server of this test.
+    unsafe { libc::kill(server.0.id() as i32, libc::SIGTERM) };
+    wait_until("the server sent the cancel", || {
+        log().contains("cancel, SIGTERM")
+    });
+    unsafe { libc::kill(server.0.id() as i32, libc::SIGTERM) };
+    assert!(server.0.wait().unwrap().success());
+
+    assert!(
+        log().contains("these jobs still run: stubborn-job"),
+        "{}",
+        log()
+    );
+    assert!(root_dir.join("running/stubborn-job.cancel").exists());
+
+    // The next server finishes the cancel.
+    let _next = start_server(&root, &[]);
+    wait_until("the job is cancelled", || {
+        names(&root_dir.join("cancelled"))
+            .iter()
+            .any(|name| name.ends_with("-stubborn-job.md"))
+    });
+}
+
 #[cfg(unix)]
 #[test]
 fn jobserver_a_new_server_adopts_the_job_of_a_killed_server() {

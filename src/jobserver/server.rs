@@ -42,6 +42,10 @@ pub const LOG_PREFIX: &str = "atama jobserver: ";
 /// The longest sleep between two looks at the stop flag.
 const STOP_CHECK: Duration = Duration::from_millis(50);
 
+/// The longest time that the server waits for its cancelled jobs to end
+/// after a signal, before it stops (section 6.4 of the plan).
+pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
+
 /// The ended state of a job, as the folder of that state: cancelled if
 /// `cancelled`, else done if `succeeded`, else failed (section 6.3 of the
 /// plan). A cancel wins over the result of the job.
@@ -91,6 +95,8 @@ pub struct JobServer {
     echo: bool,
     processes: Box<dyn Processes>,
     signaler: Box<dyn Signaler>,
+    /// The sleep between two looks at the jobs in `shut_down`.
+    sleep: Box<dyn FnMut(Duration)>,
     running: Vec<RunningJob>,
     /// The pending jobs that could not move to `running/`, so that the log
     /// names each one once.
@@ -113,6 +119,7 @@ impl JobServer {
             echo: false,
             processes: Box::new(SystemProcesses),
             signaler: Box::new(SystemSignaler),
+            sleep: Box::new(thread::sleep),
             running: Vec::new(),
             blocked: BTreeSet::new(),
             stuck: BTreeSet::new(),
@@ -129,6 +136,12 @@ impl JobServer {
     /// Replaces the signals, for tests.
     pub fn signaler(mut self, signaler: impl Signaler + 'static) -> Self {
         self.signaler = Box::new(signaler);
+        self
+    }
+
+    /// Replaces the sleep of `shut_down`, for tests.
+    pub fn sleep(mut self, sleep: impl FnMut(Duration) + 'static) -> Self {
+        self.sleep = Box::new(sleep);
         self
     }
 
@@ -165,8 +178,9 @@ impl JobServer {
     }
 
     /// Runs ticks every `poll` until `stop` is true. The server finishes
-    /// its tick, and leaves the jobs that run.
-    pub fn run(&mut self, stop: &AtomicBool) {
+    /// its tick, and then cancels the jobs that run (`shut_down`). `force`
+    /// ends the wait for these jobs at once.
+    pub fn run(&mut self, stop: &AtomicBool, force: &AtomicBool) {
         loop {
             self.tick();
             let deadline = Instant::now() + self.config.poll;
@@ -181,6 +195,7 @@ impl JobServer {
                 break;
             }
         }
+        self.shut_down(force);
         let message = match self.running.is_empty() {
             true => "job server stopped".to_string(),
             false => format!(
@@ -189,6 +204,43 @@ impl JobServer {
             ),
         };
         self.log(&message);
+    }
+
+    /// Cancels each running job, and waits until all of them are in
+    /// `cancelled/`, for at most [`SHUTDOWN_WAIT`] or until `force` is true
+    /// (section 6.4 of the plan). The pending jobs do not change. The
+    /// `.cancel` file of a job that does not end in time stays, so the next
+    /// server finishes its cancel.
+    fn shut_down(&mut self, force: &AtomicBool) {
+        // A job that ended by itself before the signal keeps its result.
+        self.reap();
+        if self.running.is_empty() {
+            return;
+        }
+        let ids = self.running();
+        self.log(&format!(
+            "job server stopping, cancels the running jobs: {}",
+            ids.join(", ")
+        ));
+        for base in &ids {
+            let path = self
+                .root
+                .dir(Folder::Running)
+                .join(Kind::Cancel.file_name(base));
+            let written = write_atomic(&path, b"");
+            self.report(base, &path, written);
+        }
+        self.signal_cancelled();
+        let wait = chrono::Duration::from_std(SHUTDOWN_WAIT).expect("30 seconds fit");
+        let deadline = (self.clock)() + wait;
+        loop {
+            self.reap();
+            if self.running.is_empty() || force.load(Ordering::SeqCst) || (self.clock)() >= deadline
+            {
+                return;
+            }
+            (self.sleep)(STOP_CHECK);
+        }
     }
 
     /// One tick: end the jobs that stopped, check `running/`, cancel the
@@ -219,6 +271,11 @@ impl JobServer {
                 }
             }
         }
+        self.signal_cancelled();
+    }
+
+    /// Sends `SIGTERM` once to each running job with a `.cancel` file.
+    fn signal_cancelled(&mut self) {
         let running = self.root.dir(Folder::Running);
         for index in 0..self.running.len() {
             let job = &self.running[index];
@@ -1022,18 +1079,26 @@ fn add_run(status: &mut JobStatus, run: &RunInfo) {
 /// The flag that the signal handler of the server sets.
 static STOP: AtomicBool = AtomicBool::new(false);
 
-/// Handles `SIGINT`, `SIGTERM` and `SIGHUP`: the handler only sets the
-/// flag that it returns. The server then finishes its tick and stops, and
-/// the jobs run on (section 6.4 of the plan).
-pub fn install_stop_handler() -> &'static AtomicBool {
+/// The flag that the signal handler sets at a second signal.
+static FORCE: AtomicBool = AtomicBool::new(false);
+
+/// Handles `SIGINT`, `SIGTERM` and `SIGHUP`, and returns the two flags of
+/// [`JobServer::run`]. The first signal sets the first flag: the server
+/// finishes its tick, cancels its running jobs and stops (section 6.4 of
+/// the plan). A second signal sets the second flag, which ends the wait for
+/// the jobs. No process can handle `SIGKILL`: after it, the jobs run on,
+/// and the next server adopts them.
+pub fn install_stop_handler() -> (&'static AtomicBool, &'static AtomicBool) {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        // SAFETY: the handler only stores to an atomic, which is safe in a
+        // SAFETY: the handler only changes atomics, which is safe in a
         // signal handler.
         unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
     }
-    &STOP
+    (&STOP, &FORCE)
 }
 
 extern "C" fn on_signal(_signal: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
+    if STOP.swap(true, Ordering::SeqCst) {
+        FORCE.store(true, Ordering::SeqCst);
+    }
 }

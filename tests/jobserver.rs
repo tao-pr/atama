@@ -228,12 +228,12 @@ fn an_error_of_a_process_is_logged_and_the_job_stays() {
 }
 
 #[test]
-fn run_stops_at_the_flag_and_names_the_jobs_that_still_run() {
+fn run_stops_after_a_wait_and_names_the_jobs_that_still_run() {
     let mut s = setup("run", 1, None);
     s.pending("long", "2026-12-13T11:59:00+01:00");
     let stop = AtomicBool::new(true);
 
-    s.server.run(&stop);
+    s.server.run(&stop, &AtomicBool::new(false));
 
     assert_eq!(s.jobs.started(), ["long"], "one tick before the stop");
     assert!(
@@ -242,7 +242,7 @@ fn run_stops_at_the_flag_and_names_the_jobs_that_still_run() {
     );
 
     let mut s = setup("run-empty", 1, None);
-    s.server.run(&stop);
+    s.server.run(&stop, &AtomicBool::new(false));
     assert!(s.server_log().ends_with("job server stopped\n"));
 }
 
@@ -269,7 +269,7 @@ fn run_ticks_until_the_flag_is_set() {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
 
-    s.server.run(&stop);
+    s.server.run(&stop, &AtomicBool::new(false));
     writer.join().unwrap();
 
     assert_eq!(s.jobs.started(), ["late"], "a later tick found the job");

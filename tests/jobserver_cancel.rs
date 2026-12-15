@@ -12,6 +12,7 @@ mod jobserver_support;
 use std::cell::Cell;
 use std::fs;
 use std::rc::Rc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use atama::jobserver::cancel::{CancelError, Cancelled, Canceller, cancel, move_cancelled};
@@ -776,4 +777,63 @@ fn cancel_without_a_server_fails_if_a_file_of_the_job_does_not_go() {
         "{error}"
     );
     assert!(s.exists(Folder::Running, "report.md"));
+}
+
+// The stop of the server (section 6.4 of the plan).
+
+#[test]
+fn a_stopping_server_cancels_its_running_jobs_and_keeps_the_pending_ones() {
+    let mut s = setup("stop-cancels", 2, None);
+    s.pending("one", EARLIER);
+    s.running_job("old", 4242);
+    s.processes.add(4242, &s.command("old"));
+    s.signaler.ends(&s.processes);
+    s.pending("later", LATER);
+    s.server.start_up().unwrap();
+    s.server.tick();
+    assert_eq!(s.server.running(), ["old", "one"]);
+
+    // The child ends at the first sleep after the signal.
+    let exits = s.jobs.clone();
+    let mut server = s.server.sleep(move |_| exits.exit("one", 143));
+    server.run(&AtomicBool::new(true), &AtomicBool::new(false));
+
+    assert!(server.running().is_empty());
+    let mut sent = s.signaler.sent();
+    sent.sort();
+    assert_eq!(sent, [1001, 4242]);
+    for id in ["one", "old"] {
+        let base = format!("{}-{id}", date(s.clock.get()));
+        let path = s.root.dir(Folder::Cancelled);
+        let status = JobStatus::read(&path.join(format!("{base}.status.json"))).unwrap();
+        assert_eq!(status.was.as_deref(), Some("running"), "{id}");
+        assert!(!path.join(format!("{base}.cancel")).exists(), "{id}");
+    }
+    let pending = s.root.dir(Folder::Pending);
+    assert!(pending.join("later.md").exists());
+    assert!(!pending.join("later.cancel").exists());
+    assert!(!pending.join("later.status.json").exists());
+    let log = fs::read_to_string(s.root.path().join("jobserver.log")).unwrap();
+    assert!(
+        log.contains("job server stopping, cancels the running jobs: old, one"),
+        "{log}"
+    );
+    assert!(log.ends_with("job server stopped\n"), "{log}");
+}
+
+#[test]
+fn a_job_that_does_not_end_at_the_stop_keeps_its_cancel_file() {
+    // Without `force`, the server waits `SHUTDOWN_WAIT`. With it, not.
+    for (force, waited) in [(false, 30), (true, 0)] {
+        let mut s = setup(&format!("stop-stuck-{force}"), 1, None);
+        s.pending("stuck", EARLIER);
+        s.server.tick();
+        let start = s.clock.get();
+        s.server
+            .run(&AtomicBool::new(true), &AtomicBool::new(force));
+
+        assert_eq!((s.clock.get() - start).num_seconds(), waited);
+        assert!(s.exists(Folder::Running, "stuck.cancel"));
+        assert!(s.server_log().contains("these jobs still run: stuck"));
+    }
 }

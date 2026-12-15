@@ -592,12 +592,16 @@ write the files of the root.
    names, as in `done/20261213-nightly-report.md`. With `on_failed_job:
    retry` or `requeue`, a job that fails gets one second attempt first
    (see "End of a job" below).
-5. If the server stops, the jobs go on. The next server adopts each job
+5. If the server gets `SIGTERM`, `SIGINT` (Ctrl-C) or `SIGHUP`, it cancels
+   its running jobs, waits for them for at most 30 seconds, and stops. A
+   second signal ends the wait. The pending jobs stay in the queue.
+6. No process can react to `SIGKILL`. After a `SIGKILL` or a crash of the
+   server, the jobs go on. The next server adopts each job
    whose process still runs. It starts each lost job again, up to
    `max_restarts:` times (default 3), and then moves it to `failed/`.
-6. Once an hour, the server deletes the jobs of `done/` and `cancelled/`
+7. Once an hour, the server deletes the jobs of `done/` and `cancelled/`
    that are older than 30 days, by default.
-7. `atama jobserver cancel <id>` moves a pending job to `cancelled/`, or
+8. `atama jobserver cancel <id>` moves a pending job to `cancelled/`, or
    stops a running job, which then goes to `cancelled/`. A cancelled job
    does not run again (see "Cancel a job" below).
 
@@ -610,7 +614,7 @@ ended. The server knows a job in one of two ways:
 
 - The server started the job. The process is a child of the server, so
   the server gets its exit status. Exit status 0 is a success.
-- The server adopted the job from an earlier server (step 5 of the life
+- The server adopted the job from an earlier server (step 6 of the life
   cycle above). The process is not a child of the server, so the server only
   sees that the process is gone. The status in the newest `state.json`
   of the job decides: `succeeded` is a success.
@@ -688,7 +692,7 @@ later.
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
 | `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
 | `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
-| `atama jobserver stop` | Stops the server of the root. The jobs go on. |
+| `atama jobserver stop` | Stops the server of the root, which first cancels its running jobs. The pending jobs stay. |
 
 Each `atama jobserver` command takes `--root <dir>`.
 
@@ -714,7 +718,7 @@ atama jobserver logs report -f
 # Cancel a job
 atama jobserver cancel report
 
-# Stop the server (from another terminal)
+# Cancel the running jobs and stop the server (from another terminal)
 atama jobserver stop
 ```
 

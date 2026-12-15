@@ -54,7 +54,8 @@ enum JobserverCommand {
     /// Run the job server in the foreground: start each pending job at its
     /// trigger time
     Start(StartArgs),
-    /// Stop the job server of the root. The jobs that run go on
+    /// Stop the job server of the root. It cancels its running jobs first.
+    /// The pending jobs stay in the queue
     Stop,
     /// Put a job into the queue, and print its job ID
     Submit(SubmitArgs),
@@ -656,13 +657,13 @@ fn jobserver_start(root: Root, args: &StartArgs) -> Result<(), String> {
         }
     }
     config.ignore_failed_job |= args.ignore_failed_jobs;
-    let stop = install_stop_handler();
+    let (stop, force) = install_stop_handler();
     let launcher = ProcessLauncher::current();
     let mut server = JobServer::new(root, config, Box::new(launcher)).echo(true);
     server
         .start_up()
         .map_err(|err| format!("cannot prepare the root: {err}"))?;
-    server.run(stop);
+    server.run(stop, force);
     drop(lock);
     Ok(())
 }
@@ -672,8 +673,9 @@ fn jobserver_start(_root: Root, _args: &StartArgs) -> Result<(), String> {
     Err("the job server runs only on Unix".to_string())
 }
 
-/// The longest time that `stop` waits for the server to stop.
-const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The longest time that `stop` waits for the server to stop. It is longer
+/// than `SHUTDOWN_WAIT`, the time that the server gives its running jobs.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// Stops the server of `root`, and returns its PID.
 #[cfg(unix)]

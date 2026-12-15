@@ -823,10 +823,11 @@ and `atama jobserver list`. Phase 2 is done: `jobserver.conf`, the lock,
 the launcher, the main loop, `atama jobserver start` and `stop`. Phase 3
 is done: the recovery of the jobs in `running/`. Phase 5 is done:
 `atama jobserver ps`, `atama jobserver logs` and the cleanup of `done/`
-and `cancelled/`. Phase 4 is in progress: `on_failed_job` works (steps 1
+and `cancelled/`. Phase 4 is done: `on_failed_job` works (steps 1
 and 2), the cancel works (steps 3 to 5: `ended_job_states`, step 3 of
 the main loop and `atama jobserver cancel`), and `logs --follow` follows
-a requeued job (step 7). `stop --jobs` (step 6) comes next. `cancel.rs`,
+a requeued job (step 7). At a signal, the server cancels its running
+jobs (step 6). `cancel.rs`,
 `lock.rs`, `launch.rs`, `recover.rs` and `server.rs` are for Unix only
 (`#[cfg(unix)]`).
 
@@ -932,7 +933,13 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   moves nothing. A status file that does not read leaves the job in
   `running/`. `log_once` keeps an error of a step that runs at each tick
   to one line of the log. `run` calls `tick`
-  every `poll` until the stop flag of `install_stop_handler` is set. A job
+  every `poll` until the stop flag of `install_stop_handler` is set. Then
+  `shut_down` makes a `.cancel` file for each running job, sends `SIGTERM`
+  (`signal_cancelled`), and reaps until all jobs ended, for at most
+  `SHUTDOWN_WAIT` (30 seconds) or until a second signal sets the second
+  flag. The pending jobs do not change. After a `SIGKILL`, the jobs run
+  on, and the next server adopts them. `JobServer::sleep` replaces the
+  sleep of `shut_down` in tests. A job
   that ends goes to `done/` or `failed/` with a dated name, after the
   status file, the `exit` line of the log and the deletion of the `.pid`
   file. `run_ids` reads the run directories of the PID of the job in

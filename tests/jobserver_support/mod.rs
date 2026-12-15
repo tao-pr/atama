@@ -198,10 +198,13 @@ pub fn setup_with(name: &str, config: ServerConfig, fail: Option<&str>) -> Setup
     let processes = FakeProcesses::default();
     // No test sends a real signal: a fake PID can be a real process.
     let signaler = FakeSignaler::default();
+    // The sleep of a shutdown only moves the fake clock.
+    let slept = clock.clone();
     let server = JobServer::new(Root::new(&dir), config, Box::new(launcher))
         .clock(move || now.get())
         .processes(processes.clone())
-        .signaler(signaler.clone());
+        .signaler(signaler.clone())
+        .sleep(move |time| slept.set(slept.get() + chrono::Duration::from_std(time).unwrap()));
     Setup {
         root,
         server,
