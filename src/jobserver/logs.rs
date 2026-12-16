@@ -42,9 +42,15 @@ impl Located {
 /// job with a job file counts.
 pub fn find(root: &Root, id: &str) -> io::Result<Vec<Located>> {
     let mut found = Vec::new();
-    for folder in [Folder::Running, Folder::Pending] {
+    // `running/` twice: the server can move the job from `pending/` to
+    // `running/` between the first two looks.
+    for (folder, again) in [
+        (Folder::Running, false),
+        (Folder::Pending, false),
+        (Folder::Running, true),
+    ] {
         let job = root.dir(folder).join(Kind::Job.file_name(id));
-        if job.is_file() {
+        if (!again || found.is_empty()) && job.is_file() {
             found.push(Located {
                 folder,
                 base: id.to_string(),

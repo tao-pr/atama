@@ -136,7 +136,9 @@ fn locate(root: &Root, id: &str) -> Result<Folder, CancelError> {
     if id.is_empty() || id.contains('/') || id.starts_with('.') {
         return Err(CancelError::NotFound(id.to_string()));
     }
-    for folder in [Folder::Running, Folder::Pending] {
+    // `running/` twice: the server can move the job from `pending/` to
+    // `running/` between the first two looks.
+    for folder in [Folder::Running, Folder::Pending, Folder::Running] {
         if root.dir(folder).join(Kind::Job.file_name(id)).is_file() {
             return Ok(folder);
         }

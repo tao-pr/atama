@@ -357,3 +357,26 @@ fn follow_ends_when_you_move_the_job_file_out_of_running() {
     });
     assert_eq!(result, Some(Folder::Failed));
 }
+
+/// The server can move a job from `pending/` to `running/` between two
+/// looks of `find`. The job must never seem to be gone.
+#[test]
+fn find_never_misses_a_job_that_starts_during_the_look() {
+    let root = temp_root("race");
+    let pending = root.dir(Folder::Pending).join("report.md");
+    let running = root.dir(Folder::Running).join("report.md");
+    for _ in 0..500 {
+        fs::write(&pending, "# report\n").unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| fs::rename(&pending, &running).unwrap());
+            loop {
+                let found = find(&root, "report").unwrap();
+                assert!(!found.is_empty(), "find missed the job");
+                if found[0].folder == Folder::Running {
+                    break;
+                }
+            }
+        });
+        fs::remove_file(&running).unwrap();
+    }
+}

@@ -37,7 +37,7 @@ fn schedule(path: &Path) -> Schedule {
 fn copies_the_job_and_writes_its_schedule() {
     let (dir, root, job) = setup("copies", "Nightly report");
 
-    let submitted = submit(&root, &job, "2026-12-14T02:00:00+01:00", &dir, now()).unwrap();
+    let submitted = submit(&root, &job, "2026-12-14T02:00:00+01:00", &dir, None, now()).unwrap();
 
     assert_eq!(submitted.id, "nightly-report");
     assert_eq!(
@@ -64,15 +64,15 @@ fn copies_the_job_and_writes_its_schedule() {
 #[test]
 fn now_becomes_the_time_of_the_submit() {
     let (dir, root, job) = setup("now", "Now job");
-    let submitted = submit(&root, &job, "now", &dir, now()).unwrap();
+    let submitted = submit(&root, &job, "now", &dir, None, now()).unwrap();
     assert_eq!(schedule(&submitted.schedule_path).at, At::Time(now()));
 }
 
 #[test]
 fn a_second_job_with_the_same_title_gets_a_number() {
     let (dir, root, job) = setup("twice", "Same title");
-    let first = submit(&root, &job, "now", &dir, now()).unwrap();
-    let second = submit(&root, &job, "now", &dir, now()).unwrap();
+    let first = submit(&root, &job, "now", &dir, None, now()).unwrap();
+    let second = submit(&root, &job, "now", &dir, None, now()).unwrap();
     assert_eq!(
         (first.id.as_str(), second.id.as_str()),
         ("same-title", "same-title-2")
@@ -84,7 +84,7 @@ fn an_invalid_job_does_not_go_into_the_queue() {
     let (dir, root, job) = setup("invalid", "Bad");
     fs::write(&job, "# Bad\n\n## Step\n\n- begin_if: nonsense\n").unwrap();
 
-    let error = submit(&root, &job, "now", &dir, now()).unwrap_err();
+    let error = submit(&root, &job, "now", &dir, None, now()).unwrap_err();
 
     assert!(error.contains("job.md"), "{error}");
     assert!(!root.dir(Folder::Pending).exists());
@@ -93,7 +93,7 @@ fn an_invalid_job_does_not_go_into_the_queue() {
 #[test]
 fn fails_on_a_title_without_a_letter_or_digit() {
     let (dir, root, job) = setup("no-id", "頭 —");
-    let error = submit(&root, &job, "now", &dir, now()).unwrap_err();
+    let error = submit(&root, &job, "now", &dir, None, now()).unwrap_err();
     assert_eq!(
         error,
         "the title \"頭 —\" has no letter or digit for a job ID"
@@ -103,7 +103,7 @@ fn fails_on_a_title_without_a_letter_or_digit() {
 #[test]
 fn fails_on_an_invalid_time() {
     let (dir, root, job) = setup("bad-time", "Bad time");
-    let error = submit(&root, &job, "tomorrow", &dir, now()).unwrap_err();
+    let error = submit(&root, &job, "tomorrow", &dir, None, now()).unwrap_err();
     assert!(error.contains("`tomorrow` is not a time"), "{error}");
     assert!(!root.dir(Folder::Pending).exists());
 }
@@ -111,11 +111,11 @@ fn fails_on_an_invalid_time() {
 #[test]
 fn fails_on_a_missing_working_directory_or_job_file() {
     let (dir, root, job) = setup("missing", "Missing");
-    let error = submit(&root, &job, "now", &dir.join("nope"), now()).unwrap_err();
+    let error = submit(&root, &job, "now", &dir.join("nope"), None, now()).unwrap_err();
     assert!(error.contains("does not exist"), "{error}");
-    let error = submit(&root, &dir.join("nope.md"), "now", &dir, now()).unwrap_err();
+    let error = submit(&root, &dir.join("nope.md"), "now", &dir, None, now()).unwrap_err();
     assert!(error.starts_with("cannot read"), "{error}");
-    let error = submit(&root, &job, "now", &job, now()).unwrap_err();
+    let error = submit(&root, &job, "now", &job, None, now()).unwrap_err();
     assert!(
         error.contains("does not exist"),
         "a file is not a directory: {error}"
@@ -126,6 +126,19 @@ fn fails_on_a_missing_working_directory_or_job_file() {
 fn fails_if_the_root_cannot_be_made() {
     let (dir, _, job) = setup("root-file", "Root file");
     let root = Root::new(&job);
-    let error = submit(&root, &job, "now", &dir, now()).unwrap_err();
+    let error = submit(&root, &job, "now", &dir, None, now()).unwrap_err();
     assert!(error.starts_with("cannot make the directories"), "{error}");
+}
+
+#[test]
+fn on_failed_job_goes_to_the_schedule_file() {
+    use atama::jobserver::OnFailedJob;
+    let (dir, root, job) = setup("policy", "Nightly report");
+    let policy = Some(OnFailedJob::Retry);
+    let submitted = submit(&root, &job, "now", &dir, policy, now()).unwrap();
+    assert_eq!(schedule(&submitted.schedule_path).on_failed_job, policy);
+
+    let submitted = submit(&root, &job, "now", &dir, None, now()).unwrap();
+    let text = fs::read_to_string(&submitted.schedule_path).unwrap();
+    assert!(!text.contains("on_failed_job"), "{text}");
 }

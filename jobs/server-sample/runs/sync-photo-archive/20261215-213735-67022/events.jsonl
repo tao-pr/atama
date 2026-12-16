@@ -1,0 +1,11 @@
+{"time":"2026-12-15T21:37:35+01:00","event":"job_started"}
+{"time":"2026-12-15T21:37:35+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_started","task":"Prepare","attempt":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_started","task":"Prepare","action":0}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_ended","task":"Prepare","action":0,"status":"succeeded"}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_ended","task":"Prepare","status":"succeeded","attempts":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_started","task":"Sync","attempt":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_started","task":"Sync","action":0}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_ended","task":"Sync","action":0,"status":"failed","error":"`./fail_once.sh` failed with exit status: 1: failed on purpose at the first run"}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_ended","task":"Sync","status":"failed","attempts":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"job_ended","status":"failed"}

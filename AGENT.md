@@ -845,8 +845,10 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
   `Root::free_ended_base`). `write_new` never replaces a file, and
   `write_atomic` writes a `.tmp` file and renames it.
 - `schedule.rs` has `Schedule` and `At`. `Schedule::parse` reads the
-  `<key>: <value>` lines `at`, `workdir`, `max_restarts` and `args`, and
-  `Schedule::to_text` writes them. `args:` uses `split_quoted` of
+  `<key>: <value>` lines `at`, `workdir`, `max_restarts`,
+  `on_failed_job` and `args`, and `Schedule::to_text` writes them.
+  `Schedule::on_failed_job` is `None` without the key, and overrides
+  `ServerConfig::on_failed_job` with it. `args:` uses `split_quoted` of
   `src/parser.rs`.
 - `status.rs` has `JobStatus`, the status file `<id>.status.json`. A
   missing field reads as `None` or its default.
@@ -910,7 +912,10 @@ The code is in `src/jobserver.rs` and `src/jobserver/`:
     with `done/`.
 
   Each failure goes to `fail`, which applies `on_failed_job`
-  (`OnFailedJob`, plan 6.5). The job goes to `failed/` with `ignore`,
+  (`OnFailedJob`, plan 6.5). `on_failed_job` of the schedule file of the
+  job overrides the value of the server, also with `ignore`. `fail` reads
+  the schedule file at the failure, and uses the value of the server if
+  the file does not read. The job goes to `failed/` with `ignore`,
   with `attempt` 2, or if its job file left
   `running/`. Else `attempt` becomes 2 and `starts` 0. `retry` appends
   the log line, deletes the `.pid` file, and calls `launch` again. It

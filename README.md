@@ -620,13 +620,36 @@ ended. The server knows a job in one of two ways:
   of the job decides: `succeeded` is a success.
 
 A success goes to `done/`. A failure goes to `failed/`, unless
-`on_failed_job` of `jobserver.conf` gives the job a second attempt:
+`on_failed_job` gives the job a second attempt:
 
 - `ignore` (the default): the job goes to `failed/`.
 - `retry`: the server starts the job again at once. The job keeps its
   place in `max_jobs_running`, so no other job starts before it.
 - `requeue`: the job goes back to `pending/`. Its trigger time is now the
   time of the failure, so the jobs that are already due start first.
+
+You can set `on_failed_job` for the server and for one job. The value of
+the job overrides the value of the server. The server uses the first of
+these values that is set:
+
+1. `on_failed_job:` in the schedule file of the job. `atama jobserver
+   submit --on-failed-job <value>` writes it.
+2. The flag `--on-failed-job` of `atama jobserver start`.
+3. `on_failed_job:` in `jobserver.conf`.
+4. The default, `ignore`.
+
+For example, the server has `on_failed_job: retry`, but one job sends an
+email and must not run twice. Give that job `on_failed_job: ignore`, and
+it goes to `failed/` at its first failure:
+
+```sh
+atama jobserver submit send-email.md --at now --on-failed-job ignore
+```
+
+The server reads the value of the job when the job fails, so you can
+change the schedule file while the job runs. If the value is wrong, a
+pending job does not start, and `list` shows the error. For a running job,
+the server writes the error to `jobserver.log` and uses its own value.
 
 A job gets at most one second attempt. Its status file then has
 `attempt: 2`, and `list` shows `ATTEMPT 2/2`. If the second attempt
@@ -686,7 +709,7 @@ later.
 | --- | --- |
 | `atama <job.md>`, `atama run <job.md>` | Runs a job. Flags: `--dry-run`, `--debug`, `--keep-runs <n>`. |
 | `atama status` | Shows the state of a run in this directory. Flags: `--tree`, `--watch`, `--interval`, `--run <id>`, `--list`. |
-| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flag: `--workdir <dir>`. |
+| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--on-failed-job <value>`. |
 | `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
@@ -765,9 +788,12 @@ jobs/server-sample/
 │   ├── build-docs-site.log              stdout and stderr of the job
 │   └── run-test-matrix.{md,schedule,status.json,pid,log}
 ├── done/
-│   └── 20261214-nightly-backup-check.{md,schedule,status.json,log}
+│   ├── 20261214-nightly-backup-check.{md,schedule,status.json,log}
+│   └── 20261215-sync-photo-archive.{md,schedule,status.json,log}   attempt 2
 ├── failed/
 │   └── 20261214-fetch-weather-report.{md,schedule,status.json,log}
+├── cancelled/
+│   └── 20261215-export-user-data.{md,schedule,status.json,log}     was running
 └── runs/
     ├── build-docs-site/20261214-153310-3089/{state.json,events.jsonl}
     └── ...                              one directory for each job run
@@ -815,8 +841,12 @@ is necessary:
 at: 2026-12-14T02:00:00+01:00
 workdir: /Users/me/code/docs
 max_restarts: 3
+on_failed_job: retry
 args: --keep-runs 5
 ```
+
+`on_failed_job` overrides `on_failed_job` of the server for this job.
+Without the line, the job uses the value of the server.
 
 You can also copy a job file and write its schedule file by hand. Write
 the job file first, and give it the job ID of its title as its name.
@@ -861,7 +891,8 @@ poll: 1s
 max_jobs_running: 2
 # true moves each lost job to failed/ at the start (default false)
 ignore_failed_job: false
-# What to do with a job that fails: ignore, retry or requeue (default ignore)
+# What to do with a job that fails: ignore, retry or requeue (default ignore).
+# on_failed_job in the schedule file of a job overrides it for that job
 on_failed_job: ignore
 # Delete a job of done/ that ended more than 30 days ago (default 30d)
 clean_done_job: 30d

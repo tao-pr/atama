@@ -168,6 +168,12 @@ struct SubmitArgs {
     /// The working directory of the job. The default is the current directory
     #[arg(long)]
     workdir: Option<PathBuf>,
+
+    /// What the server does when this job fails for the first time:
+    /// `ignore`, `retry` or `requeue`. It overrides `on_failed_job` of the
+    /// server for this job
+    #[arg(long, value_parser = jobserver::OnFailedJob::parse)]
+    on_failed_job: Option<jobserver::OnFailedJob>,
 }
 
 #[derive(Args, Debug)]
@@ -404,7 +410,14 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
         },
         JobserverCommand::Submit(args) => {
             let workdir = args.workdir.unwrap_or_else(|| PathBuf::from("."));
-            match jobserver::submit::submit(&root, &args.job_file, &args.at, &workdir, now) {
+            match jobserver::submit::submit(
+                &root,
+                &args.job_file,
+                &args.at,
+                &workdir,
+                args.on_failed_job,
+                now,
+            ) {
                 Ok(submitted) => {
                     for warning in &submitted.warnings {
                         print_warning(&format!("{}: {warning}", args.job_file.display()));

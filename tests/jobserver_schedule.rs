@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use atama::jobserver::{At, Schedule};
+use atama::jobserver::{At, OnFailedJob, Schedule};
 use chrono::{DateTime, Local, NaiveDate, TimeZone};
 
 fn time(text: &str) -> DateTime<chrono::FixedOffset> {
@@ -17,6 +17,7 @@ fn reads_each_key() {
          \n\
          workdir: /Users/me/code\n\
          max_restarts: 5\n\
+         on_failed_job: requeue\n\
          args: --debug --keep-runs 5 \"two words\"\n",
     )
     .unwrap();
@@ -24,6 +25,7 @@ fn reads_each_key() {
     assert_eq!(schedule.at, At::Time(time("2026-12-14T02:00:00+01:00")));
     assert_eq!(schedule.workdir, Some(PathBuf::from("/Users/me/code")));
     assert_eq!(schedule.max_restarts, 5);
+    assert_eq!(schedule.on_failed_job, Some(OnFailedJob::Requeue));
     assert_eq!(schedule.args, ["--debug", "--keep-runs", "5", "two words"]);
 }
 
@@ -32,6 +34,7 @@ fn only_at_is_required() {
     let schedule = Schedule::parse("at: now").unwrap();
     assert_eq!(schedule, Schedule::new(At::Now));
     assert_eq!(schedule.max_restarts, 3);
+    assert_eq!(schedule.on_failed_job, None, "the server decides");
     assert!(schedule.workdir.is_none() && schedule.args.is_empty());
 }
 
@@ -89,6 +92,14 @@ fn fails_on_an_invalid_line() {
             "at: now\nmax_restarts: 1\nmax_restarts: 2",
             "line 3: `max_restarts` is set twice",
         ),
+        (
+            "at: now\non_failed_job: again",
+            "line 2: `on_failed_job: again` is not `ignore`, `retry` or `requeue`",
+        ),
+        (
+            "at: now\non_failed_job: retry\non_failed_job: ignore",
+            "line 3: `on_failed_job` is set twice",
+        ),
         ("at: now\nargs: \"open", "line 2: a quote"),
         ("at: now\nargs: a\nargs: b", "line 3: `args` is set twice"),
         ("at: now\nevery: 1d", "line 2: unknown key `every`"),
@@ -104,6 +115,7 @@ fn to_text_reads_back() {
     let mut schedule = Schedule::new(At::Time(time("2026-12-14T02:00:00+01:00")));
     schedule.workdir = Some(PathBuf::from("/Users/me/my code"));
     schedule.max_restarts = 1;
+    schedule.on_failed_job = Some(OnFailedJob::Ignore);
     schedule.args = vec![
         "--debug".into(),
         "two words".into(),

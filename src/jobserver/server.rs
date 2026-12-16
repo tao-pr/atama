@@ -802,6 +802,11 @@ impl JobServer {
     /// [`JobServer::end_adopted`] (section 6.5 of the plan). `line` names
     /// the end, as `exit 1 after 2m10s`.
     ///
+    /// `on_failed_job` of the schedule file of the job overrides the value
+    /// of the server. `fail` reads the file now, so a change of the file
+    /// while the job ran counts. If the file does not read, the log names
+    /// the error, and the value of the server applies.
+    ///
     /// The job goes to `failed/`, unless `on_failed_job` is `retry` or
     /// `requeue`, the job is in its first attempt, and its job file is
     /// still in `running/`. Then it gets its second attempt: `attempt`
@@ -810,11 +815,13 @@ impl JobServer {
     /// to `cancelled/`.
     fn fail(&mut self, base: &str, status: JobStatus, line: &str) {
         let running = self.root.dir(Folder::Running);
-        let policy = self.config.on_failed_job;
-        if policy == OnFailedJob::Ignore
-            || status.attempt >= 2
-            || !running.join(Kind::Job.file_name(base)).exists()
-        {
+        if status.attempt >= 2 || !running.join(Kind::Job.file_name(base)).exists() {
+            self.finish(base, status, Folder::Failed, line);
+            return;
+        }
+        let schedule = self.read_schedule(base);
+        let policy = schedule.on_failed_job.unwrap_or(self.config.on_failed_job);
+        if policy == OnFailedJob::Ignore {
             self.finish(base, status, Folder::Failed, line);
             return;
         }
@@ -831,7 +838,6 @@ impl JobServer {
             self.append_log(base, &running, &line);
             self.log(&format!("{base}: {line}"));
             self.delete_pid(base, Folder::Running);
-            let schedule = self.read_schedule(base);
             self.launch(base, second, schedule, None);
             return;
         }

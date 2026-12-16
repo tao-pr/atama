@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 
+use super::config::OnFailedJob;
 use super::root::{Folder, Kind, Root, job_id, write_atomic, write_new};
 use super::schedule::{At, Schedule};
 use crate::parser::{ParseWarning, parse_job_with_warnings};
@@ -37,12 +38,14 @@ pub struct Submitted {
 ///    a job.
 ///
 /// `at` is a value of `at:`. `now` becomes the time `now`, so that the
-/// schedule file has the time of the submit.
+/// schedule file has the time of the submit. `on_failed_job` goes to the
+/// schedule file, and overrides the value of the server for this job.
 pub fn submit(
     root: &Root,
     job_file: &Path,
     at: &str,
     workdir: &Path,
+    on_failed_job: Option<OnFailedJob>,
     now: DateTime<FixedOffset>,
 ) -> Result<Submitted, String> {
     let text = fs::read_to_string(job_file)
@@ -81,6 +84,7 @@ pub fn submit(
 
     let mut schedule = Schedule::new(at);
     schedule.workdir = Some(workdir);
+    schedule.on_failed_job = on_failed_job;
     let comments = [
         format!("atama jobserver submit, {}", timestamp(now)),
         format!("job file: {}", job_file.display()),

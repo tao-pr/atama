@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "run_id": "20261215-213736-67089",
+  "pid": 67089,
+  "job": "Sync photo archive",
+  "file": "jobs/server-sample/running/sync-photo-archive.md",
+  "status": "succeeded",
+  "started_at": "2026-12-15T21:37:36+01:00",
+  "ended_at": "2026-12-15T21:37:36+01:00",
+  "elapsed_s": 0,
+  "restarts": 0,
+  "tasks": [
+    {
+      "id": "Prepare",
+      "status": "succeeded",
+      "attempts": 1,
+      "started_at": "2026-12-15T21:37:36+01:00",
+      "ended_at": "2026-12-15T21:37:36+01:00",
+      "elapsed_s": 0,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash echo preparing the archive",
+          "status": "succeeded",
+          "started_at": "2026-12-15T21:37:36+01:00",
+          "ended_at": "2026-12-15T21:37:36+01:00",
+          "elapsed_s": 0
+        }
+      ]
+    },
+    {
+      "id": "Sync",
+      "status": "succeeded",
+      "attempts": 1,
+      "started_at": "2026-12-15T21:37:36+01:00",
+      "ended_at": "2026-12-15T21:37:36+01:00",
+      "elapsed_s": 0,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash ./fail_once.sh ./atama-sync-marker",
+          "status": "succeeded",
+          "started_at": "2026-12-15T21:37:36+01:00",
+          "ended_at": "2026-12-15T21:37:36+01:00",
+          "elapsed_s": 0
+        }
+      ]
+    }
+  ],
+  "next": []
+}

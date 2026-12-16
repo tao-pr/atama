@@ -535,8 +535,15 @@ fn bash_sandbox_fails_if_the_working_directory_is_gone() {
 
 /// The script of [`signal_during_a_job`] that starts a child process that
 /// runs for 30 seconds, writes its id to `{pid}`, and waits for it.
+///
+/// Bash makes a background process ignore `SIGINT` only after its start. So
+/// the child makes `{pid}.ready` first, and the script writes the id after
+/// that. The script starts no process after it wrote the id, because a
+/// process that starts during a signal to its group can miss the signal.
 #[cfg(unix)]
-const WAIT_FOR_CHILD: &str = "sleep 30 & echo $! > '{pid}'; wait\n";
+const WAIT_FOR_CHILD: &str = "(touch '{pid}.ready'; exec sleep 30) &\n\
+     while [ ! -e '{pid}.ready' ]; do sleep 0.01; done\n\
+     echo $! > '{pid}'; wait\n";
 
 /// Runs a job whose first task, `Wait`, runs `script`, and sends `signal`
 /// to Atama when the script wrote the id of its child process to `{pid}`.
@@ -654,10 +661,12 @@ fn no_task_starts_after_a_signal_even_if_the_command_succeeds() {
     // The script ends with status 0 on SIGTERM. Its child ignores SIGTERM
     // and does not hold the output pipes, so the job could go on while
     // Atama waits for the child.
-    let script = "(trap '' TERM; exec sleep 30 </dev/null >/dev/null 2>&1) & \
-                  echo $! > '{pid}'\n\
-                  trap 'exit 0' TERM\n\
-                  sleep 30 </dev/null >/dev/null 2>&1 & wait\n";
+    // The script writes the id only after both traps are set.
+    let script = "trap 'exit 0' TERM\n\
+                  (trap '' TERM; touch '{pid}.ready'; \
+                  exec sleep 30 </dev/null >/dev/null 2>&1) &\n\
+                  while [ ! -e '{pid}.ready' ]; do sleep 0.01; done\n\
+                  echo $! > '{pid}'; wait\n";
     let (status, took, child) = signal_during_a_job("sigterm-ok", script, libc::SIGTERM);
     assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     assert!(took >= atama::signals::GRACE, "{took:?}");
@@ -1241,8 +1250,10 @@ fn names(dir: &std::path::Path) -> Vec<String> {
 #[test]
 fn jobserver_gives_a_failed_job_its_second_attempt() {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/jobs/scripts/fail_once.sh");
-    for policy in ["retry", "requeue"] {
-        let (dir, _) = job_in_temp_dir(&format!("jobserver-{policy}"), "# unused\n");
+    // `submit` sets the policy of the last case, and it overrides `ignore`
+    // of the server.
+    for (policy, of_job) in [("retry", false), ("requeue", false), ("retry", true)] {
+        let (dir, _) = job_in_temp_dir(&format!("jobserver-{policy}-{of_job}"), "# unused\n");
         let marker = dir.join("marker");
         let job_path = dir.join("flaky.md");
         fs::write(
@@ -1256,8 +1267,14 @@ fn jobserver_gives_a_failed_job_its_second_attempt() {
         let root_dir = dir.join("root");
         let root = root_dir.display().to_string();
         let job = job_path.display().to_string();
-        run_jobserver(&["--root", &root, "submit", &job, "--at", "now"]);
-        let mut server = start_server(&root, &["--poll", "1s", "--on-failed-job", policy]);
+        let mut submit = vec!["--root", &root, "submit", &job, "--at", "now"];
+        let mut server_policy = policy;
+        if of_job {
+            submit.extend(["--on-failed-job", policy]);
+            server_policy = "ignore";
+        }
+        assert!(run_jobserver(&submit).status.success());
+        let mut server = start_server(&root, &["--poll", "1s", "--on-failed-job", server_policy]);
 
         if policy == "requeue" {
             // `logs --follow` goes on across the requeue, and ends with the
@@ -1665,15 +1682,17 @@ fn jobserver_ignore_failed_jobs_moves_a_lost_job_to_failed() {
     });
 
     let _second = start_server(&root, &["--ignore-failed-jobs"]);
-    wait_until("the lost job is in failed/", || {
+    // The server writes its log line after the move to failed/, so the test
+    // waits for the line.
+    let log = || fs::read_to_string(root_dir.join("jobserver.log")).unwrap_or_default();
+    let expected = format!("not restarted (--ignore-failed-jobs), the process {job_pid} is gone");
+    wait_until("the server logs the lost job", || log().contains(&expected));
+    assert!(
         names(&root_dir.join("failed"))
             .iter()
             .any(|name| name.ends_with("-lost-job.status.json"))
-    });
-    let log = fs::read_to_string(root_dir.join("jobserver.log")).unwrap();
-    let expected = format!("not restarted (--ignore-failed-jobs), the process {job_pid} is gone");
-    assert!(log.contains(&expected), "{log}");
-    assert!(log.contains("ignore_failed_job true"), "{log}");
+    );
+    assert!(log().contains("ignore_failed_job true"), "{}", log());
 }
 
 #[cfg(unix)]
@@ -2181,7 +2200,7 @@ fn sigterm_ends_a_long_loop_and_removes_its_lock() {
 
     // The model asks for a command that runs until the signal, and for a
     // second command, which must not run after the signal.
-    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && sleep 30\"}"}},{"id":"t2","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch second\"}"}}]}}],"usage":{"total_tokens":10}}"#;
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && exec sleep 30\"}"}},{"id":"t2","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch second\"}"}}]}}],"usage":{"total_tokens":10}}"#;
     let (url, _server) = serve(vec![reply]);
     let (dir, job) = job_in_temp_dir(
         "sigterm-loop",
@@ -2229,8 +2248,10 @@ fn sigterm_stops_an_agent_before_its_next_request() {
     use std::time::{Duration, Instant};
 
     // The only reply is a command that runs until the signal. A second
-    // request would get no reply.
-    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && sleep 30\"}"}}]}}]}"#;
+    // request would get no reply. `exec` starts no new process after
+    // `started`, because a process that starts during a signal to its group
+    // can miss the signal.
+    let reply = r#"{"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"touch started && exec sleep 30\"}"}}]}}]}"#;
     let (url, server) = serve(vec![reply]);
     let (dir, job) = job_in_temp_dir(
         "sigterm-agent",
@@ -2271,8 +2292,11 @@ fn sigterm_stops_an_agent_before_its_next_request() {
     let error = state["tasks"][0]["actions"][0]["error"]
         .as_str()
         .unwrap_or("");
+    // The agent and the watcher thread both report the stop, and the first
+    // one sets the error.
     assert!(
-        error.contains("`agent:coder (local)` stopped by a signal"),
+        error.contains("`agent:coder (local)` stopped by a signal")
+            || error == format!("stopped by signal {}", libc::SIGTERM),
         "state was: {state}"
     );
     let _ = fs::remove_dir_all(dir);

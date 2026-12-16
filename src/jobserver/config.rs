@@ -75,7 +75,8 @@ pub struct ServerConfig {
     /// and moves it to `failed/` (section 7 of the plan).
     pub ignore_failed_job: bool,
     /// `on_failed_job`: what the server does with a job that fails for the
-    /// first time (section 6.5 of the plan).
+    /// first time (section 6.5 of the plan). `on_failed_job` of the
+    /// schedule file of a job overrides it for that job.
     pub on_failed_job: OnFailedJob,
     /// `clean_done_job`: the cleanup deletes a job of `done/` that ended
     /// longer ago than this. `None` (`never`) keeps all jobs.

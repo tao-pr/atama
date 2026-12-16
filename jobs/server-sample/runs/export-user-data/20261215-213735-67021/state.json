@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "run_id": "20261215-213735-67021",
+  "pid": 67021,
+  "job": "Export user data",
+  "file": "jobs/server-sample/running/export-user-data.md",
+  "status": "stopped",
+  "started_at": "2026-12-15T21:37:35+01:00",
+  "ended_at": "2026-12-15T21:37:41+01:00",
+  "elapsed_s": 6,
+  "restarts": 0,
+  "tasks": [
+    {
+      "id": "Collect",
+      "status": "succeeded",
+      "attempts": 1,
+      "started_at": "2026-12-15T21:37:35+01:00",
+      "ended_at": "2026-12-15T21:37:35+01:00",
+      "elapsed_s": 0,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash echo collecting the records",
+          "status": "succeeded",
+          "started_at": "2026-12-15T21:37:35+01:00",
+          "ended_at": "2026-12-15T21:37:35+01:00",
+          "elapsed_s": 0
+        }
+      ]
+    },
+    {
+      "id": "Export",
+      "status": "failed",
+      "attempts": 1,
+      "started_at": "2026-12-15T21:37:35+01:00",
+      "ended_at": "2026-12-15T21:37:41+01:00",
+      "elapsed_s": 6,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash sleep 300",
+          "status": "failed",
+          "started_at": "2026-12-15T21:37:35+01:00",
+          "ended_at": "2026-12-15T21:37:41+01:00",
+          "elapsed_s": 6,
+          "error": "`sleep` failed with signal: 15 (SIGTERM): "
+        }
+      ]
+    }
+  ],
+  "next": []
+}

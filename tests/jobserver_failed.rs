@@ -33,6 +33,12 @@ impl Setup {
         format!("{}-{id}", date(self.clock.get()))
     }
 
+    /// Writes the schedule file of `id` in `folder`, with the line `line`.
+    fn schedule(&self, folder: Folder, id: &str, line: &str) {
+        let path = self.root.dir(folder).join(format!("{id}.schedule"));
+        fs::write(path, format!("at: 2026-12-13T11:00:00+01:00\n{line}\n")).unwrap();
+    }
+
     fn job_log(&self, folder: Folder, base: &str) -> String {
         self.file(folder, &format!("{base}.log"))
     }
@@ -374,4 +380,94 @@ fn a_lost_process_is_a_restart_and_keeps_the_retry() {
     let status = s.status(Folder::Running, "report");
     assert_eq!((status.attempt, status.starts), (2, 1));
     assert_eq!(s.jobs.started(), ["report", "report"]);
+}
+
+/// `on_failed_job` of the schedule file overrides the value of the server,
+/// in each direction.
+#[test]
+fn the_policy_of_the_job_overrides_the_server() {
+    use OnFailedJob::{Ignore, Requeue, Retry};
+    for (server, job, expected) in [
+        (Ignore, Retry, Folder::Running),
+        (Ignore, Requeue, Folder::Pending),
+        (Retry, Ignore, Folder::Failed),
+        (Retry, Requeue, Folder::Pending),
+        (Requeue, Retry, Folder::Running),
+    ] {
+        let name = format!("job-{}-{}", server.as_str(), job.as_str());
+        let mut s = setup(&name, server, 1);
+        s.pending("report", "2026-12-13T11:00:00+01:00");
+        let line = format!("on_failed_job: {}", job.as_str());
+        s.schedule(Folder::Pending, "report", &line);
+        s.server.tick();
+        s.jobs.exit("report", 1);
+        s.advance(60);
+        // The requeued job must not start again in the same tick.
+        s.pending("other", "2026-12-13T11:00:00+01:00");
+        s.server.tick();
+
+        let base = match expected {
+            Folder::Failed => s.ended("report"),
+            _ => "report".to_string(),
+        };
+        assert!(s.exists(expected, &format!("{base}.md")), "{name}");
+        let attempt = if expected == Folder::Failed { 1 } else { 2 };
+        assert_eq!(s.status(expected, &base).attempt, attempt, "{name}");
+    }
+}
+
+#[test]
+fn the_policy_of_the_job_still_gives_one_second_attempt() {
+    let mut s = setup("job-once", OnFailedJob::Ignore, 1);
+    s.pending("report", "2026-12-13T11:00:00+01:00");
+    s.schedule(Folder::Pending, "report", "on_failed_job: retry");
+    s.server.tick();
+    s.jobs.exit("report", 1);
+    s.server.tick();
+    s.server.tick();
+
+    assert_eq!(s.status(Folder::Failed, &s.ended("report")).attempt, 2);
+    assert_eq!(s.jobs.started(), ["report", "report"]);
+}
+
+/// The server reads the key when the job fails, so a change while the job
+/// runs counts.
+#[test]
+fn the_policy_of_the_job_can_change_while_it_runs() {
+    let mut s = setup("job-change", OnFailedJob::Ignore, 1);
+    s.pending("report", "2026-12-13T11:00:00+01:00");
+    s.server.tick();
+    s.schedule(Folder::Running, "report", "on_failed_job: retry");
+    s.jobs.exit("report", 1);
+    s.server.tick();
+
+    assert_eq!(s.status(Folder::Running, "report").attempt, 2);
+}
+
+#[test]
+fn a_broken_policy_of_a_running_job_uses_the_server() {
+    let mut s = setup("job-broken", OnFailedJob::Requeue, 1);
+    s.pending("report", "2026-12-13T11:00:00+01:00");
+    s.server.tick();
+    s.schedule(Folder::Running, "report", "on_failed_job: again");
+    s.jobs.exit("report", 1);
+    s.server.tick();
+
+    assert_eq!(s.status(Folder::Pending, "report").attempt, 2);
+    let log = s.server_log();
+    assert!(
+        log.contains("`on_failed_job: again` is not `ignore`, `retry` or `requeue`"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_pending_job_with_a_wrong_policy_does_not_start() {
+    let mut s = setup("job-wrong", OnFailedJob::Ignore, 1);
+    s.pending("report", "2026-12-13T11:00:00+01:00");
+    s.schedule(Folder::Pending, "report", "on_failed_job: again");
+    s.server.tick();
+
+    assert!(s.jobs.started().is_empty());
+    assert!(s.exists(Folder::Pending, "report.md"));
 }

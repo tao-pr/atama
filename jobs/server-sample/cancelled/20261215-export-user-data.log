@@ -1,0 +1,13 @@
+Job: Export user data
+  - Collect: bash echo collecting the records
+  - Export: bash sleep 300
+
+2026-12-15 21:37:35 [Collect] start
+2026-12-15 21:37:35 [Collect] $ bash echo collecting the records
+2026-12-15 21:37:35 [Collect] | collecting the records
+2026-12-15 21:37:35 [Collect] succeeded
+2026-12-15 21:37:35 [Export] start
+2026-12-15 21:37:35 [Export] $ bash sleep 300
+atama jobserver: cancel, SIGTERM to the process group 67021
+2026-12-15 21:37:41 [Export] failed: `bash sleep 300`: `sleep` failed with signal: 15 (SIGTERM): 
+atama jobserver: exit 143 after 7s, cancelled
