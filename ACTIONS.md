@@ -5,7 +5,7 @@ For the format of a job file, see [README.md](README.md). For the tools
 that the model of an agent can call, see [TOOLS.md](TOOLS.md).
 
 An action is one line in the `- actions:` list of a task. The first word is
-the action type. The other words are its parameters.
+the action type, and the other words are its parameters.
 
 Each action gets the output of the action before it as its input. The first
 action of a task gets the output of the last task that succeeded. If an
@@ -33,10 +33,10 @@ Some actions accept a value in double quotes, so that the value can have
 spaces, as in `task="Fix the failing test."`. Inside quotes, `\"` is a quote
 and `\\` is a backslash. Atama removes the quotes before it uses the value.
 
-These actions accept quotes: `websearch`, `read_file`, `list_files` and
-`write_file`. The options of `agent:<type>` also accept quotes, but they do
-not need them (see [`agent:<type>`](#agenttype)). The other actions split the
-line at each space, and they keep quote characters as they are.
+`websearch`, `read_file`, `list_files` and `write_file` accept quotes. The
+options of `agent:<type>` also accept them, but do not need them (see
+[`agent:<type>`](#agenttype)). The other actions split the line at each space,
+and keep quote characters as they are.
 
 ## `bash`
 
@@ -51,10 +51,10 @@ Runs a command in bash, in the directory where you start Atama.
 | `<command>` | Yes | The command or script to run, as in `npm`. |
 | `[args...]` | No | The arguments of the command, in order. |
 
-The input of the action goes to the stdin of the command. The output is the
-stdout of the command. The action fails if the command exits with a status
-that is not 0, or if stdout is not UTF-8 text. The error has the stderr of
-the command.
+The input of the action goes to the stdin of the command, and the output is
+its stdout. The action fails if the command exits with a status that is not 0,
+with the stderr of the command in the error. It also fails if stdout is not
+UTF-8 text.
 
 Bash does not read the arguments as shell syntax. For example, in
 `bash ls | wc -l`, the command `ls` gets `|`, `wc` and `-l` as arguments. To
@@ -86,7 +86,7 @@ The sandbox has these limits:
 - `PATH` is `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`.
 
 The home directory is closed, so programs such as `pyenv` shims do not run.
-The action stops if Atama runs as root. The profile of the sandbox is in
+The action stops if Atama runs as root. The sandbox profile is
 `src/actor/bash_sandbox.sb`.
 
 `bash-sandbox` works only on macOS. On other systems, the action fails. A
@@ -115,12 +115,12 @@ Sends an HTTP request. The output is the response body.
 | `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. |
 
 The request body is `payload=`, else the content of `input_file=`, else the
-input of the action. `GET`, `DELETE` and `HEAD` send no body. If the body is
-JSON, the `Content-Type` is `application/json`. Else, it is
+input of the action. `GET`, `DELETE` and `HEAD` send no body. The
+`Content-Type` is `application/json` for a JSON body, else
 `text/plain; charset=utf-8`.
 
 A `HEAD` response has no body, so its output is empty. The action fails if
-the server responds with a status that is not 2xx. The error has the
+the server responds with a status that is not 2xx, and the error has the
 response body.
 
 Each option can occur only once. An unknown option, or a word without `=`,
@@ -148,10 +148,9 @@ the path of the file. The action ignores its input.
 | `output_dir=<dir>` | No | The directory of the file. The default is `atama/` in the temporary directory of the system. Atama makes the directory if it does not exist. |
 | `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. |
 
-The name of the file is the last part of the URL path, without the query.
-If the URL path has no name, the file is `download`. An existing file with
-the same name is replaced. The action fails if the server responds with a
-status that is not 2xx.
+The name of the file is the last part of the URL path, without the query, or
+`download` if the path has no name. The action replaces an existing file with
+the same name. It fails if the server responds with a status that is not 2xx.
 
 ```markdown
 - actions:
@@ -204,8 +203,8 @@ tavily_search [options...] [query...]
 Searches the web with the
 [Tavily search API](https://docs.tavily.com/documentation/api-reference/endpoint/search).
 The output is the Tavily response JSON, unchanged. Each word that is not an
-option is a word of the query. Without query words, the input of the action
-is the query.
+option is a word of the query, and without query words, the input is the
+query.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
@@ -244,16 +243,18 @@ Sends a task to a chat model and runs the tools that the model asks for. The
 first reply without a tool call is the output. The type is `coder`,
 `summarizer` or `autonomous`.
 
-The model must support tool calls. It must be on a server with an OpenAI
-compatible `/chat/completions` endpoint, such as OpenAI, Ollama, vLLM or LM
-Studio. To set up the model, see [MODEL_PROFILE.md](MODEL_PROFILE.md).
+The model must support tool calls, on a server with an OpenAI compatible
+`/chat/completions` endpoint, such as OpenAI, Ollama, vLLM or LM Studio. To
+set up the model, see [MODEL_PROFILE.md](MODEL_PROFILE.md).
 
 The options are a list under the action, one `- <key>=<value>` bullet on
 each line, indented more than the action. An option on the line of the
 action, an unknown option, or an item without `=` stops the job before it
-starts. A value needs no quotes, and Atama removes quotes around a whole
-value. To continue a long value, indent the next lines more than the
-bullet. Atama joins the lines with one space:
+starts.
+
+A value needs no quotes, and Atama removes quotes around a whole value. To
+continue a long value, indent the next lines more than the bullet. Atama joins
+the lines with one space:
 
 ```markdown
 - actions:
@@ -273,7 +274,7 @@ Options of every agent:
 | `model=<profile>` | Yes | The name of a model profile in the `config` block (see [MODEL_PROFILE.md](MODEL_PROFILE.md)). An unknown name stops the job before it starts. |
 | `task="<text>"` | No | The instruction. The input of the action goes below it. The action fails if it has no task and no input. |
 | `max_steps=<n>` | No | The most model replies in one run, a number above 0. The default is 10, and 50 for `autonomous`. |
-| `token_budget=<n>` | No | The most tokens in one run, as in `100_000`. It replaces the value of the model profile. Without both, there is no limit. See [Token budget](MODEL_PROFILE.md#token-budget). |
+| `token_budget=<n>` | No | The most tokens in one run, as in `100_000`. It replaces the value of the model profile, and without both, there is no limit. See [Token budget](MODEL_PROFILE.md#token-budget). |
 | `max_context=<n>` | No | A context limit in tokens. See [Context limit](#context-limit). |
 | `context_threshold=<percent>` | No | The context limit as a percent of `context_window=` of the model profile, from 1 to 100. The default is `80%`. It needs `context_window=`. |
 | `on_context_full=<compact\|handoff\|stop>` | No | What the agent does over the context limit. The default is `compact`. It needs a context limit. |
@@ -290,7 +291,7 @@ their `model=` or `judge_model=` profile has it.
 An agent acts on its context before a request that is over its context
 limit. The limit is `context_threshold=` percent of `context_window=` of
 the model profile, or `max_context=`, the lower of the two. Without both,
-the agent never acts on its context.
+there is no limit.
 
 Atama estimates the tokens of the next request. If the server sent
 `usage.prompt_tokens` for the last request, the estimate is that number and
@@ -298,20 +299,20 @@ the new messages. Else Atama counts 4 characters as one token.
 
 Over the limit, the agent does what `on_context_full=` says:
 
-- `compact`, the default, asks the model for a summary of the work. The
-  next request has the system prompt, the task and the summary only. The
-  summary costs tokens of the budget. After `max_compactions=` compactions
-  (default 5), the next time over the limit fails the action.
+- `compact`, the default, asks the model for a summary of the work, which
+  costs tokens of the budget. The next request has only the system prompt,
+  the task and the summary. After `max_compactions=` compactions (default 5),
+  the next time over the limit fails the action.
 - `handoff` asks the model for a summary of the work, and ends the run.
-  In a long loop (see [Long loops](#long-loops)), the next round starts
-  with a new context and the summary. Outside a loop, the action fails,
-  and its error has the summary.
+  In a [long loop](#long-loops), the next round starts with a new context and
+  the summary. Outside a loop, the action fails, and its error has the
+  summary.
 - `stop` fails the action at once, without a summary.
 
 If the first request, the task and the input alone, is over the limit of a
-`context_window=`, the action fails before it asks the model. No summary
-can make that request shorter. With `max_context=` alone, the request
-goes, as before.
+`context_window=`, the action fails before it asks the model, because no
+summary can make that request shorter. With `max_context=` alone, the request
+goes.
 
 ```markdown
 - actions:
@@ -326,7 +327,7 @@ goes, as before.
 
 With `--debug`, a compaction and a handoff write their summary. The tree
 of `atama status --tree` shows the context of a running agent (see
-"Progress of a running job" in [README.md](README.md)).
+[Watch a running job](README.md#watch-a-running-job)).
 
 ### Approval of the tool calls
 
@@ -336,13 +337,13 @@ calls that wait for approval, and `on_ask=`, which sets who answers them.
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `autonomy=<no_ask\|ask_if_risky\|always_ask>` | No | `no_ask`, the default, runs each call. `ask_if_risky` lets a read-only tool run, `read_file`, `list_files` or `web_search`, and each other call waits. `always_ask` makes each call wait. |
-| `on_ask=<prompt\|deny\|judge>` | No | `prompt`, the default, asks you `allow? [y/N]` on the terminal. If stdin is not a terminal, for example in CI, it denies the call. `deny` denies the call. `judge` asks a judge model with `guardrails=`. It needs `autonomy=ask_if_risky` or `always_ask`. |
+| `on_ask=<prompt\|deny\|judge>` | No | `prompt`, the default, asks you `allow? [y/N]` on the terminal, and denies the call if stdin is not a terminal, for example in CI. `deny` denies the call, and `judge` asks a judge model with `guardrails=`. `on_ask=` needs `autonomy=ask_if_risky` or `always_ask`. |
 | `guardrails="<text>"` | With `on_ask=judge` | The rules that the judge applies. Atama also puts them into the system prompt. |
 | `judge_model=<profile>` | No | The model profile of the judge. Without it, the judge uses the model of the agent. |
 
 The default `no_ask` differs from the `ask_if_risky` default of a
-`claude-agent` action. A denied call does not run, and the model gets the
-reason as its result. It does not count in `max_violations=`. The tokens of
+`claude-agent` action. A denied call does not run, the model gets the reason
+as its result, and the call does not count in `max_violations=`. The tokens of
 the judge count in the token budget.
 
 These rules stop the job before it starts:
@@ -378,11 +379,12 @@ can run alone.
 ### Long loops
 
 `loop=<name>` runs an agent action again and again, in rounds, until the
-checks of a loop block pass. Each round starts with a new context. Its
-input is the input of the action and a handoff: a short text about the
-earlier rounds and their failed checks. So a loop can run for hours, and
-each round sees only the task, the handoff and the current files. It works
-for each agent type.
+checks of a loop block pass. It works for each agent type.
+
+Each round starts with a new context. Its input is the input of the action and
+a handoff: a short text about the earlier rounds and their failed checks. So a
+loop can run for hours, and each round sees only the task, the handoff and the
+current files.
 
 A ```` ```loop:<name> ```` block before the `# <name>` heading holds the
 configuration of the loop:
@@ -439,9 +441,9 @@ If the block has no check, a round passes when the checks of the action
 pass, for example `success_check=` of an `autonomous` agent. A loop
 without a check in the block and in the action is an error.
 
-A round that fails, for example at its step limit, does not end the loop.
-Its error goes into the handoff. With `handoff: summary`, the model writes
-a summary of the work of the round first. These events end the loop:
+A round that fails, for example at its step limit, does not end the loop, and
+its error goes into the handoff. With `handoff: summary`, the model first
+writes a summary of the work of the round. These events end the loop:
 
 - The checks pass. The action succeeds.
 - The loop used `max_rounds`, `max_time`, `total_token_budget` or
@@ -456,17 +458,20 @@ In a loop, a full context ends the round with a handoff, unless the action
 sets `on_context_full=`. The last compaction of `max_compactions=` also
 ends the round with a handoff.
 
-A round has no progress if the failure of the checks is the same as in
-the round before, and the files did not change. Atama ignores numbers that
-look like durations or times of day in the failure, because they change in
-each test run. In a git repository, Atama compares `git status`, `git diff`
-and the untracked files. Else it compares the size and the time of change
-of the files, at most 10,000. It ignores `.git`, `.atama` and `target`.
+A round has no progress if the failure of the checks is the same as in the
+round before, and the files did not change. Atama ignores numbers that look
+like durations or times of day in the failure, because they change in each test
+run.
+
+To find changed files in a git repository, Atama compares `git status`,
+`git diff` and the untracked files. Else it compares the size and the time of
+change of the files, at most 10,000. It ignores `.git`, `.atama` and `target`.
+
 After a stall, the handoff tells the model to try a different approach.
 
-Only one long loop can run in a working directory at a time. The loop
-writes its process ID to `.atama/loop.lock`, and removes the file at its
-end. A lock of a process that does not exist goes away.
+Only one long loop can run in a working directory at a time. The loop writes
+its process ID to `.atama/loop.lock`, and removes the file at its end. Atama
+ignores the lock of a process that does not exist.
 
 Each handoff is in the run directory as `handoff-<task>-<action>-<round>.md`.
 `atama status --tree` shows the round, the stalls and the tokens of the
@@ -481,9 +486,9 @@ These errors stop the job before it starts:
 - `success:` is on a block of an `agent:claude-agent` action without
   `judge_model:`.
 
-If a tool call can wait for an answer at the terminal, and the loop can
-run for more than one hour, Atama writes a warning. Set `on_ask=judge` or
-`on_ask=deny` for a loop that runs at night.
+If a tool call can wait for an answer at the terminal, and the loop can run
+for more than one hour, Atama writes a warning. For a loop that runs at night,
+set `on_ask=judge` or `on_ask=deny`.
 
 ### `agent:coder`
 
@@ -504,7 +509,7 @@ Use it only in a directory and with a model that you trust.
 ### `agent:summarizer`
 
 A `summarizer` agent summarizes its input and keeps the key facts, such as
-numbers, dates and names. It has no tools. It fails if the input is empty.
+numbers, dates and names. It has no tools, and it fails if the input is empty.
 The default task is "Summarize the input."
 
 It takes two more options:
@@ -533,9 +538,9 @@ The size of `max_output=` is one of these:
 ### `agent:autonomous`
 
 An `autonomous` agent works on its task in iterations until its success
-checks pass. An iteration is one attempt at the whole task. It ends when
-the agent replies without tool calls. Then the success checks run. If a
-check fails, the agent gets the reason, and the next iteration starts.
+checks pass. An iteration is one attempt at the whole task, and it ends when
+the agent replies without tool calls. Then the success checks run, and if one
+fails, the agent gets the reason and the next iteration starts.
 
 You must give `success_check=` (a bash command), `success=` (criteria for a
 judge model), or both. With both, the judge runs only if the command passes.
@@ -561,19 +566,20 @@ limit is no longer offered. The agent takes these options:
 | `max_iterations=<n>` | No | The most iterations, a number above 0. The default is 5. |
 | `max_time=<duration>` | No | The most wall clock time of the action, as in `90s`, `20m` or `1h`. The default is `30m`. At the limit, a running `bash` call or success check stops, with all its child processes. |
 | `guardrails="<text>"` | No | Rules that the agent must obey, in natural language. Atama puts them into the system prompt. |
-| `toolGuard=<prompt\|judge>` | No | `prompt`, the default, only puts the guardrails into the system prompt. `judge` also sends each tool call to the judge before it runs. A call that breaks a guardrail does not run, and the agent gets the reason. `judge` needs `guardrails=`. |
+| `toolGuard=<prompt\|judge>` | No | `prompt`, the default, only puts the guardrails into the system prompt. `judge` needs `guardrails=`, and also sends each tool call to the judge before it runs. A call that breaks a guardrail does not run, and the agent gets the reason. |
 | `max_violations=<n>` | No | The most tool calls that the guard blocks before the action fails. The default is 3. |
 | `protect="<patterns>"` | No | Globs of the paths that the tools cannot write, separated by commas, as in `protect="src/**,Cargo.toml"`. See [Protected paths](#protected-paths). |
 | `judge_model=<profile>` | No | The name of a model profile in the `config` block for the judge and the guard. Without it, they use the model of the agent. It needs `success=`, `toolGuard=judge` or `on_ask=judge`. |
-| `autonomy=<no_ask\|ask_if_risky\|always_ask>` | No | Which tool calls wait for approval. The default is `no_ask`. See [Approval of the tool calls](#approval-of-the-tool-calls). It cannot be with `toolGuard=judge`. |
+| `autonomy=<no_ask\|ask_if_risky\|always_ask>` | No | Which tool calls wait for approval, by default `no_ask`. It cannot be with `toolGuard=judge`. See [Approval of the tool calls](#approval-of-the-tool-calls). |
 | `on_ask=<prompt\|deny\|judge>` | No | Who answers a call that waits. `judge` uses the guard of `toolGuard=judge` with `guardrails=`, but a denied call is not a violation. |
 | `budget=<name>` | No | The name of a budget block with the general limits and tools of the agent. See [Budget blocks](#budget-blocks). |
 
 With `judge_model=`, a small local model can judge the work of a large one.
 The tokens of the judge and the guard count in the token budget, and with
-`toolGuard=judge` each tool call costs one more request. A model reads the
-guardrails, so they cannot promise that a rule holds. For a rule about
-files, use `protect=`, which Atama enforces without a model.
+`toolGuard=judge` each tool call costs one more request.
+
+A model reads the guardrails, so they cannot promise that a rule holds. For a
+rule about files, use `protect=`, which Atama enforces without a model.
 
 With `--debug`, the headers show the iteration and the used time, as in
 `iteration 2 step 3` and `41s of 30m`.
@@ -606,7 +612,7 @@ the types and functions in `src/agent_loop_openai_compat/`.
 1. The loop starts with the system prompt and the task. It makes the list of `FinalLoopCheck`s from the options: `SchemaCheck`, `CommandCheck`, then `SuccessJudge`.
 2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
 3. The loop sends the conversation to the model. The model replies with tool calls or with a final text.
-4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead. A denied call does not run, and it is not a violation.
+4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead, and a denied call does not run but is not a violation.
 5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. The result goes into the conversation, and the loop goes back to step 2.
 6. A reply without tool calls goes through the `FinalLoopCheck`s in order. `SchemaCheck` and `CommandCheck` decide without a model.
 7. `SuccessJudge` asks the `Judge` with the criteria, the evidence and the reply. The `Verdict` becomes `Done` if `pass` is true, else `Retry` with its `reason`.
@@ -641,9 +647,11 @@ counts as a failed call of the tool, not as a violation of the guard.
 
 With `bash`, `protect=` needs macOS. On another system, the action fails
 before the first request, unless you remove `bash` from `tools:` of the
-budget block. The success check runs without the sandbox. The sandbox does
-not stop a program that already runs, such as a daemon or `osascript`, if
-a command asks it to write a file.
+budget block.
+
+The success check runs without the sandbox. The sandbox does not stop a
+program that already runs, such as a daemon or `osascript`, if a command asks
+it to write a file.
 
 ```markdown
 - actions:
@@ -688,21 +696,22 @@ tools:
     - guardrails=Do not run git push or git reset.
 ````
 
-Each line is `<key>: <value>`. A key with no value starts a list, and each
-item of the list is a `- <item>` line after it. The keys are the options
-`max_steps`, `token_budget`, `max_context`, `context_threshold`,
-`on_context_full`, `max_compactions`, `thinking`, `max_iterations`,
-`max_time`, `success_check`, `success`, `toolGuard`, `max_violations`,
-`judge_model`, `autonomy`, `on_ask`, and `tools`. A list of text, such as
-`success:`, gives the agent one `- <item>` line for each item. An option of
-the action replaces the same option of the block. The action still needs
+Each line is `<key>: <value>`. A key with no value starts a list, with one
+`- <item>` line for each item. The agent gets a list of text, such as
+`success:`, in the same form.
+
+The keys are the options `max_steps`, `token_budget`, `max_context`,
+`context_threshold`, `on_context_full`, `max_compactions`, `thinking`,
+`max_iterations`, `max_time`, `success_check`, `success`, `toolGuard`,
+`max_violations`, `judge_model`, `autonomy`, `on_ask`, and `tools`. An option
+of the action replaces the same option of the block. The action still needs
 `model=`.
 
 `tools:` selects from `bash`, `read_file`, `write_file`, `list_files` and
 `web_search`, each with optional `max_calls=<n>` (default 50) and
-`max_failures=<n>` (default 10). Without `tools:`, the agent gets the
-default tools. `web_search` comes only from `tools:`, because each search
-uses Tavily credits. See [TOOLS.md](TOOLS.md#local-tools).
+`max_failures=<n>` (default 10). Without `tools:`, the agent gets the default
+tools, without `web_search`, because each search uses Tavily credits. See
+[TOOLS.md](TOOLS.md#local-tools).
 
 An unknown key or tool, an invalid option, or a missing success check stops
 the job before it starts, with the line of the error.
@@ -718,16 +727,20 @@ agent:claude-agent
 
 Runs a Claude Managed Agent, and Anthropic runs the agent loop. Atama
 creates the agent and the environment once, and keeps their IDs in
-`.atama/claude-lock.json`. Then it starts a session, sends the task and the
-input, runs the local tools, and answers each native tool call that waits
-for approval. The output is the last message of the agent.
+`.atama/claude-lock.json`.
 
-`success_check=<command>` runs on this machine at the end of each turn.
-Exit status 0 means that the task is done. Else, the agent gets the exit
-status and the last 5,000 characters of stdout and stderr. The check cannot
-see the cloud files, so the agent must work with `local_tools=`. An
-`output_schema=` check runs first. `max_turns=` (default 3) limits the
-messages that Atama sends, the task included.
+For each run, Atama starts a session, sends the task and the input, runs the
+local tools, and answers each native tool call that waits for approval. The
+output is the last message of the agent.
+
+`success_check=<command>` runs on this machine at the end of each turn, after
+the check of `output_schema=`. Exit status 0 means that the task is done. Else,
+the agent gets the exit status and the last 5,000 characters of stdout and
+stderr.
+
+The check cannot see the cloud files, so the agent must work with
+`local_tools=`. `max_turns=` (default 3) limits the messages that Atama sends,
+the task included.
 
 The run fails at `max_time=`, at `max_cost_usd=`, over `token_budget=`, or
 if the session fails, and Atama sends `user.interrupt`. Atama keeps the
@@ -739,12 +752,12 @@ profile needs `api_key=`, cannot have `thinking=`, and can set `effort=`
 (see [MODEL_PROFILE.md](MODEL_PROFILE.md)).
 
 The server compacts the context of the session itself, and decides when.
-Each compaction is an `agent.thread_context_compacted` event. With
-`on_context_full=compact`, the default, the run fails after more than
-`max_compactions=` compactions (default 5). With `handoff` or `stop`,
-Atama interrupts the session at the first compaction, and the run fails.
-The action ignores `context_threshold=` and `context_window=`, with a
-warning.
+Each compaction is an `agent.thread_context_compacted` event. The action
+ignores `context_threshold=` and `context_window=`, with a warning.
+
+With `on_context_full=compact`, the default, the run fails after more than
+`max_compactions=` compactions (default 5). With `handoff` or `stop`, Atama
+interrupts the session at the first compaction, and the run fails.
 
 A ```` ```claude-env:<name> ```` block before the `# <name>` heading
 defines a cloud environment, and `environment=<name>` selects it. Each line
@@ -807,16 +820,17 @@ These rules apply to the remote tools:
 1. `web_search` and `web_fetch` need an `environment=` block with
    `allowed_hosts:` or `networking: unrestricted`. The default environment,
    `atama-default`, has no hosts, and the job stops before it starts.
-2. `allowed_domains=` names the only hosts that the web tools can reach.
-   `blocked_domains=` names the hosts that they cannot reach. Use one of
-   the two lists, not both. Each one needs `web_search` or `web_fetch`.
-   The API rejects a host that the crawler of Anthropic cannot reach.
-3. `autonomy=` becomes the permission policy of the API. `no_ask` lets
-   each call run. `ask_if_risky`, the default, lets a safe call run, denies
-   a high-risk call, and asks you about an unclear call. `always_ask` asks
-   you about each call. `on_ask=` sets who answers: `prompt` asks on the
-   terminal, `deny` denies the call, and `judge` asks a judge model (see
-   "A judge for the calls that wait" below).
+2. `allowed_domains=` names the only hosts that the web tools can reach, and
+   `blocked_domains=` names the hosts that they cannot reach. Use only one of
+   the two lists, and only with `web_search` or `web_fetch`. The API rejects a
+   host that the crawler of Anthropic cannot reach.
+3. `autonomy=` becomes the permission policy of the API, and `on_ask=` sets
+   who answers a call that waits.
+   - `no_ask` lets each call run, and `always_ask` asks about each call.
+   - `ask_if_risky`, the default, lets a safe call run, denies a high-risk
+     call, and asks about an unclear call.
+   - `on_ask=prompt` asks you on the terminal, `deny` denies the call, and
+     `judge` asks a judge model (see "A judge for the calls that wait" below).
 4. The web tools can read many pages, and each page costs tokens. Set
    `max_cost_usd=` or `token_budget=`. If you only need search results,
    the `websearch` action in an earlier step costs less.
@@ -844,9 +858,9 @@ These rules apply to the local tools:
 
 1. The agent sees each tool with the prefix `local_`, as in
    `local_write_file`. Atama runs the call and sends the result back.
-2. With `ask_if_risky`, `read_file` and `list_files` run, and `bash` and
-   `write_file` wait for approval. With no terminal, for example in CI,
-   `on_ask=prompt` denies the call. So for a job that runs alone, use
+2. With `ask_if_risky`, `read_file`, `list_files` and `web_search` run, and
+   `bash` and `write_file` wait for approval. With no terminal, for example in
+   CI, `on_ask=prompt` denies the call. So for a job that runs alone, use
    `autonomy=no_ask` with `protect=`, or `on_ask=judge`.
 3. `protect=` names the paths that the local tools cannot write. It needs
    `local_tools=`, and it does not apply to the remote tools.
@@ -892,10 +906,10 @@ These rules apply to the judge:
 1. The judge gets the guardrails, the tool name and its input. If the call
    breaks a guardrail, or the judge fails, the agent gets
    "blocked by guardrail: <reason>".
-2. The judge decides only the calls that wait. With `ask_if_risky`, a
-   remote call that the API finds safe and a local `read_file` or
-   `list_files` run without the judge. `autonomy=no_ask` with
-   `on_ask=judge` stops the job.
+2. The judge decides only the calls that wait. With `ask_if_risky`, a remote
+   call that the API finds safe and a local `read_file`, `list_files` or
+   `web_search` run without the judge. `autonomy=no_ask` with `on_ask=judge`
+   stops the job.
 3. The tokens of the judge count in `token_budget=`, but not in
    `max_cost_usd=`.
 4. `judge_model=` and `guardrails=` need `on_ask=judge`. To give the agent
@@ -962,11 +976,13 @@ has one path per line, sorted by name. Each line ends with a newline.
 | `dir=<path>` | No | The directory. Put a path with spaces in quotes, as in `dir="my docs"`. The default is the input. |
 | `pattern=<glob>` | No | The pattern of the file names. The default is `*`. |
 
-Without `dir=`, the trimmed input is the directory, and it must be one
-line. The action does not list subdirectories or go into them. It lists a
-symbolic link to a file. Each path is the directory joined with the file
-name, so that `foreach read_file` can read the files. If no file matches,
-the output is empty, and the action succeeds.
+Without `dir=`, the trimmed input is the directory, and it must be one line.
+The action does not list subdirectories or go into them, but it lists a
+symbolic link to a file.
+
+Each path is the directory joined with the file name, so that
+`foreach read_file` can read the files. If no file matches, the output is
+empty, and the action succeeds.
 
 A pattern (a glob) can have these special characters:
 
@@ -1046,8 +1062,8 @@ names the item, as in "`foreach` failed at item 2 (`banana`): ...".
 mock
 ```
 
-Does nothing. The output is the input, unchanged. The action has no
-parameters. Use it as a placeholder for an action that you add later.
+Does nothing, and takes no parameters. The output is the input, unchanged. Use
+it as a placeholder for an action that you add later.
 
 ## `mock fail`
 

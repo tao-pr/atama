@@ -50,14 +50,12 @@ What the job does.
 ...
 ```
 
-The tasks run one after the other. Each action gets the output of the
-action before it as its input, and the output of a task goes to the next
-task. Only `- actions:` is necessary. The other bullets are optional.
+Tasks run in order, and each action gets the output of the action before it,
+also across tasks. Only `- actions:` is required.
 
-An agent needs a model profile: a name for one model on one server. You
-define the profiles in a `config` block at the top of the file. The job
-file holds only the name of the environment variable with the API key,
-never the key:
+An agent needs a model profile: a name for one model on one server, in a
+`config` block at the top of the file. The job file holds only the name of the
+environment variable with the API key, never the key:
 
 ````markdown
 ```config
@@ -194,6 +192,7 @@ local: model=qwen2.5-coder:7b, base_url=http://localhost:11434/v1, token_budget=
 
 `output_schema=plan` makes the plan valid JSON. `jq` writes one step on
 each line, and `foreach` runs the local `coder` agent once for each line.
+
 The large model reads the request one time, and the local model does the
 long work, so the job uses few paid tokens. `token_budget=` stops a local
 run that goes on too long.
@@ -246,9 +245,9 @@ each action with `$` and each output line with `|`:
 ```
 
 `--dry-run` parses the job, reports errors with their line numbers, and
-logs each action without running it. Every action succeeds, so `if_fail`
-hooks and failure triggers do not run. It needs no server and changes no
-files.
+logs each action without running it. It needs no server and changes no
+files. Every action succeeds, so `if_fail` hooks and failure triggers do
+not run.
 
 ## Write a job
 
@@ -288,15 +287,16 @@ task gets an empty input.
 ```
 
 `- actions-parallel:max=2` runs at most 2 actions at the same time. Without
-`max=`, all actions start together. After all actions finish, the log shows
-them in the order of the task. If an action fails, the task fails with the
-errors of all failed actions, and a retry runs all actions again.
+`max=`, all actions start together.
+
+After all actions finish, the log shows them in the order of the task. If
+an action fails, the task fails with the errors of all failed actions, and
+a retry runs all actions again.
 
 ### Triggers, hooks and skips
 
 Tasks run in sequence by default. A `begin_if` condition makes a task wait
-for another task, or run in parallel with it. Atama makes a graph of the
-tasks from these conditions:
+for another task, or run in parallel with it:
 
 - prev task succeed (default)
 - prev task fail
@@ -315,10 +315,10 @@ The `if_fail` and `if_succeed` hooks run when a task finishes:
 - `write_file(...)`: write the output to a file.
 - `write_error_file(...)`: write stderr to a file.
 
-If the file of `skip_if: exist(<file>)` exists, the task does not run. It
-succeeds with the content of the file as its output. `exists-nonempty(<file>)`
-also needs a file that is not empty. Use it to make a job safe to run
-again.
+If the file of `skip_if: exist(<file>)` exists, the task does not run, and
+succeeds with the content of the file as its output.
+`exists-nonempty(<file>)` also needs a file that is not empty. Use them to
+make a job safe to run again.
 
 ## Agents
 
@@ -366,44 +366,47 @@ gpt: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KE
 claude: model=claude-opus-5-5, base_url=https://api.anthropic.com/v1, api_key=CLAUDE_API_KEY, effort=high
 ```
 
-`model=` and `base_url=` are required. `api_key=` names the environment
-variable with the key. The other settings are `token_budget=`,
-`thinking=`, `effort=` and `context_window=`. A `claude` profile works only
-with `agent:claude-agent`. [MODEL_PROFILE.md](MODEL_PROFILE.md) describes
-each setting, with profiles for Ollama, LM Studio, vLLM, OpenAI and
-Claude.
+`model=` and `base_url=` are required, and `api_key=` names the environment
+variable with the key. A `claude` profile works only with
+`agent:claude-agent`.
+
+The other settings are `token_budget=`, `thinking=`, `effort=` and
+`context_window=`. [MODEL_PROFILE.md](MODEL_PROFILE.md) describes each
+setting, with profiles for Ollama, LM Studio, vLLM, OpenAI and Claude.
 
 ### Autonomous agents and limits
 
 An `autonomous` agent works until its success checks pass: a bash command
-(`success_check=`), criteria for a judge model (`success=`), or both.
-Limits on iterations, steps, tokens and time stop the run. A judge can
-block a tool call that breaks the `guardrails=`. `protect=` names paths
-that the agent cannot write, and the
-[macOS sandbox](ACTIONS.md#protected-paths) enforces it. A
-```` ```budget:<name> ```` block shares limits and tools between actions
-(see [Budget blocks](ACTIONS.md#budget-blocks)).
+(`success_check=`), criteria for a judge model (`success=`), or both. Limits
+on iterations, steps, tokens and time stop the run.
+
+- `guardrails=` sets rules, and a judge can block a tool call that breaks them.
+- `protect=` names paths that the agent cannot write, and the [macOS sandbox](ACTIONS.md#protected-paths) enforces it.
+- A ```` ```budget:<name> ```` block shares limits and tools between actions (see [Budget blocks](ACTIONS.md#budget-blocks)).
 
 ### Context limit
 
 An agent can act before its context is full. Set `context_window=` on the
-model profile, or `max_context=` on the action. Over the limit, the agent
-compacts its conversation into a summary, by default.
-`on_context_full=handoff` ends the run with a summary of the work, and
-`on_context_full=stop` fails it. See
-[Context limit](ACTIONS.md#context-limit). Set `context_window=` for a
-local model, because Ollama cuts a prompt that is too long without an
-error.
+model profile, or `max_context=` on the action. `on_context_full=` sets what
+happens over the limit (see [Context limit](ACTIONS.md#context-limit)):
+
+- `compact` (the default) replaces the conversation with a summary.
+- `handoff` ends the run with a summary of the work.
+- `stop` fails the run.
+
+Set `context_window=` for a local model, because Ollama cuts a prompt that
+is too long without an error.
 
 ### Long loops
 
-`loop=<name>` runs an agent action again and again, in rounds, until the
-checks of a ```` ```loop:<name> ```` block pass. Each round starts with a
-new context and a short handoff from the earlier rounds, so a loop can run
-for hours. The block must set `max_time:`, and it can set `max_rounds:`,
-`success_check:`, `success:` for a judge, and a token budget for all
-rounds. A loop also stops after rounds in a row without progress. See
-[Long loops](ACTIONS.md#long-loops).
+`loop=<name>` runs an agent action in rounds, until the checks of a
+```` ```loop:<name> ```` block pass. Each round starts with a new context and
+a short handoff from the earlier rounds, so a loop can run for hours.
+
+The block must set `max_time:`. It can also set `max_rounds:`,
+`success_check:`, `success:` for a judge, and a token budget for all rounds. A
+loop also stops after rounds in a row without progress (see
+[Long loops](ACTIONS.md#long-loops)).
 
 ### Output schemas
 
@@ -414,10 +417,11 @@ The value is the path of a schema file, as in
 the job file, as in `output_schema=plan` in [example 3](#3-a-large-model-plans-small-local-models-build).
 
 A schema block comes before the `# <name>` heading, and its fence is
-`json:<name>`. The job does not start if a block is invalid, a name is
-used twice, or an action names an unknown schema. Atama reads a schema
-file when the action starts, so an earlier task can write it. A `$ref` to
-a URL is not allowed.
+`json:<name>`. The job does not start if a block is invalid, a name is used
+twice, or an action names an unknown schema.
+
+Atama reads a schema file when the action starts, so an earlier task can
+write it. A `$ref` to a URL is not allowed.
 
 Atama sends the schema in `response_format` and in the system prompt, and
 makes sure that each reply matches it. If a reply does not match, the model
@@ -426,19 +430,20 @@ gets the errors and tries again, up to `max_steps` replies.
 ### Debug output
 
 Add `--debug` to write the configuration, each request, reply and tool call
-of an agent to stderr, as pretty JSON, without the API key. Each block
-starts with a line such as
+of an agent to stderr, as pretty JSON, without the API key. To save it in a
+file, add `2> debug.log`. Each block starts with a line such as
 `=== agent:coder (local-qwen) step 1: tool call 1 of 2: bash (id call-1) ===`.
-To save it in a file, add `2> debug.log`. For `agent:claude-agent`, only
-`--debug` shows the link of the session in the Claude Console, on a line
-that starts with `console`.
+
+For `agent:claude-agent`, only `--debug` shows the link of the session in the
+Claude Console, on a line that starts with `console`.
 
 ## Watch a running job
 
-Each run of a job writes its state to `.atama/runs/<run-id>/` in the
-working directory. The run ID is the start time and the process ID, as in
-`20261130-214345-71088`. A dry run writes nothing. To see the progress,
-run `atama status` in the same directory:
+Each run of a job writes its state to `.atama/runs/<run-id>/` in the working
+directory. The run ID is the start time and the process ID, as in
+`20261130-214345-71088`. A dry run writes nothing.
+
+To see the progress, run `atama status` in the same directory:
 
 ```sh
 atama status                   # The state of the newest run, as JSON
@@ -467,26 +472,25 @@ limit, red is failed (`✗`), and gray is pending (`○`), skipped (`-`) or
 not run (`·`). `NO_COLOR` turns the colors off. If `LC_ALL`, `LC_CTYPE` or
 `LANG` does not name UTF-8, the tree uses ASCII characters only.
 
-A job has the status `running`, `succeeded`, `failed`, `died` (a `die`
-hook), `stopped` (a signal) or `stale`. `stale` means that the state says
-`running`, but its process does not exist, for example after `kill -9`.
-`atama status` exits with 0 for a running or succeeded job, 1 for another
-job, and 2 if it finds no run.
+A job has one of these statuses:
 
-At `SIGINT` (Ctrl-C), `SIGTERM` or `SIGHUP`, Atama stops the job and its
-actions. It sends the signal on to each running command, and kills a
-command that still runs after 2 seconds. An agent stops before its next
-request or tool call. A Claude agent tells its session to stop, so the
-session does not run on and cost tokens. A long loop removes its lock
-file. Atama waits up to 5 seconds for these steps, then stops with the
-same signal. No new task starts. To stop at once, send the signal again.
+| Status | Meaning | Exit status of `atama status` |
+| --- | --- | --- |
+| `running` | The job runs. | 0 |
+| `succeeded` | The job ended well. | 0 |
+| `failed` | A task failed. | 1 |
+| `died` | A `die` hook ended the job. | 1 |
+| `stopped` | A signal stopped the job. | 1 |
+| `stale` | The state says `running`, but the process does not exist, for example after `kill -9`. | 1 |
+
+If `atama status` finds no run, it exits with 2.
 
 <details>
 <summary>The JSON of the state, and the events</summary>
 
 The JSON has the job, its tasks, and the actions of each task. Each item
 has a `status`, a start time, an end time and `elapsed_s`. `next` lists the
-pending tasks whose `begin_if` can still be true. A shortened example:
+pending tasks whose `begin_if` can still be true:
 
 ```json
 {
@@ -513,8 +517,8 @@ pending tasks whose `begin_if` can still be true. A shortened example:
 ```
 
 A task or an action has the status `pending`, `running`, `succeeded`,
-`failed`, `skipped` or `not_run`. A failed action has its `error`. An
-agent action also has an `agent` object. Each field that the agent type
+`failed`, `skipped` or `not_run`, and a failed action has its `error`. An
+agent action also has an `agent` object, where a field that the agent type
 does not use is `null`:
 
 - `agent` and `profile`: the agent type and the name of the model profile.
@@ -548,178 +552,32 @@ Atama keeps the 20 newest runs. To keep another number, add
 `--keep-runs <n>` to the job command. To use another state directory, set
 `ATAMA_STATE_DIR`, for both the job and `atama status`.
 
+### Stop a job
+
+At `SIGINT` (Ctrl-C), `SIGTERM` or `SIGHUP`, Atama starts no new task, stops
+the job and its actions, and ends with the same signal. To stop at once,
+send the signal again.
+
+- A running command gets the signal. Atama kills it if it still runs after 2 seconds.
+- An agent stops before its next request or tool call.
+- A Claude agent tells its session to stop, so that it does not run on and cost tokens.
+- A long loop removes its lock file.
+
+Atama waits up to 5 seconds for an agent session or a loop to finish these
+steps.
+
 ## Job server
 
-The job server runs your jobs at the times that you set, one after the
-other or a few at the same time. You put a job into a queue with
-`atama jobserver submit`, and the server starts it when it is due. If the
-server stops or the machine restarts, the next server finds each job that
-was running and continues.
-
-### Architecture
+The job server runs your jobs at the times that you set, one after the other or
+a few at the same time. `atama jobserver submit` puts a job into a queue, and the
+server starts it when it is due. If the server stops or the machine restarts, the
+next server finds the jobs that were running and continues.
 
 ![The CLI commands, the root directory and the server. The CLI and the server share only the files of the root.](docs/images/jobserver-architecture.svg)
 
-The queue is a root directory. Its default is `~/.atama/jobserver`. To use
-another root, give `--root <dir>` or set `ATAMA_JOBSERVER_ROOT`. The
-server and the CLI commands never talk to each other: they only read and
-write the files of the root.
-
-- The folder of a job file is the state of the job: `pending/`,
-  `running/`, `done/`, `failed/` or `cancelled/`.
-- `atama jobserver start` runs the server. It holds a lock on
-  `jobserver.lock`, so only one server runs for a root.
-- Each job runs as a normal `atama run` process, in its own session. Its
-  output goes to `<id>.log` next to the job file.
-- The state of each job run goes to `runs/<id>/`, so `ps` can show it.
-- `list`, `ps` and `logs` only read files, so they work also when no
-  server runs.
-
-### Life cycle of a job
-
-![A job goes from pending to running, and then to done or failed. A lost job starts again.](docs/images/jobserver-lifecycle.svg)
-
-1. `submit` parses the job file, and copies it to `pending/<id>.md` with a
-   schedule file, `<id>.schedule`. The job ID comes from the title.
-2. At each tick (default every second), the server looks at `pending/`.
-   It starts each due job, in the order of the trigger times, while fewer
-   than `max_jobs_running` jobs run.
-3. To start a job, the server moves its files to `running/`, and runs
-   `atama run running/<id>.md` in the `workdir:` of the schedule file.
-4. When the job ends, the server appends
-   `atama jobserver: exit <code> after <time>` to its log. It moves the
-   files to `done/` (exit status 0) or `failed/`, with the end date in the
-   names, as in `done/20261213-nightly-report.md`. With `on_failed_job:
-   retry` or `requeue`, a job that fails gets one second attempt first
-   (see "End of a job" below).
-5. If the server gets `SIGTERM`, `SIGINT` (Ctrl-C) or `SIGHUP`, it cancels
-   its running jobs, waits for them for at most 30 seconds, and stops. A
-   second signal ends the wait. The pending jobs stay in the queue.
-6. No process can react to `SIGKILL`. After a `SIGKILL` or a crash of the
-   server, the jobs go on. The next server adopts each job
-   whose process still runs. It starts each lost job again, up to
-   `max_restarts:` times (default 3), and then moves it to `failed/`.
-7. Once an hour, the server deletes the jobs of `done/` and `cancelled/`
-   that are older than 30 days, by default.
-8. `atama jobserver cancel <id>` moves a pending job to `cancelled/`, or
-   stops a running job, which then goes to `cancelled/`. A cancelled job
-   does not run again (see "Cancel a job" below).
-
-### End of a job
-
-![How one job ends: the server reaps it, ends it as a child or as an adopted job, and applies on_failed_job to a failure.](docs/images/jobserver-job-end.svg)
-
-At each tick, the server asks each running job whether its process
-ended. The server knows a job in one of two ways:
-
-- The server started the job. The process is a child of the server, so
-  the server gets its exit status. Exit status 0 is a success.
-- The server adopted the job from an earlier server (step 6 of the life
-  cycle above). The process is not a child of the server, so the server only
-  sees that the process is gone. The status in the newest `state.json`
-  of the job decides: `succeeded` is a success.
-
-A success goes to `done/`. A failure goes to `failed/`, unless
-`on_failed_job` gives the job a second attempt:
-
-- `ignore` (the default): the job goes to `failed/`.
-- `retry`: the server starts the job again at once. The job keeps its
-  place in `max_jobs_running`, so no other job starts before it.
-- `requeue`: the job goes back to `pending/`. Its trigger time is now the
-  time of the failure, so the jobs that are already due start first.
-
-You can set `on_failed_job` for the server and for one job. The value of
-the job overrides the value of the server. The server uses the first of
-these values that is set:
-
-1. `on_failed_job:` in the schedule file of the job. `atama jobserver
-   submit --on-failed-job <value>` writes it.
-2. The flag `--on-failed-job` of `atama jobserver start`.
-3. `on_failed_job:` in `jobserver.conf`.
-4. The default, `ignore`.
-
-For example, the server has `on_failed_job: retry`, but one job sends an
-email and must not run twice. Give that job `on_failed_job: ignore`, and
-it goes to `failed/` at its first failure:
-
-```sh
-atama jobserver submit send-email.md --at now --on-failed-job ignore
-```
-
-The server reads the value of the job when the job fails, so you can
-change the schedule file while the job runs. If the value is wrong, a
-pending job does not start, and `list` shows the error. For a running job,
-the server writes the error to `jobserver.log` and uses its own value.
-
-A job gets at most one second attempt. Its status file then has
-`attempt: 2`, and `list` shows `ATTEMPT 2/2`. If the second attempt
-fails, the job goes to `failed/`. The log of the job keeps both attempts,
-with a line such as `atama jobserver: exit 1 after 2m10s, retry (attempt
-2 of 2)`. A job also goes to `failed/` at once in these cases:
-
-- The job cannot start, for example because its `workdir` is missing. A
-  second start fails in the same way.
-- You moved the job file out of `running/` while the job ran.
-- A requeue cannot move the job to `pending/`, for example because a file
-  with the same name is there. The log of the job names the error.
-
-A restart after a lost process is not an attempt. So a job that the
-server restarted after a crash still gets its retry.
-
-A cancelled job goes to `cancelled/` at each of these ends, also after
-exit status 0. It never gets a second attempt, and the server never
-restarts it after a lost process. Its log line ends with `, cancelled`.
-
-### Cancel a job
-
-```sh
-# Cancel a job, and wait until it is in cancelled/
-atama jobserver cancel report
-
-# Only ask for the cancel, and return at once
-atama jobserver cancel report --no-wait
-
-# Cancel each pending and running job (needs jq)
-jobs/scripts/cancel_all_jobs.sh [--pending | --running] [--root <dir>]
-```
-
-`cancel` makes the empty file `<id>.cancel` next to the job file. The
-server reads it at its next tick:
-
-- A pending job goes to `cancelled/` at once. Its status file has
-  `was: pending` and `cancelled_at`.
-- A running job gets `SIGTERM` to its process group, once. It stops as
-  with a Ctrl-C of `atama run`, and goes to `cancelled/` when it ends. Its
-  status file has `was: running`.
-
-If no server runs, `cancel` does the work of the server itself. It holds
-the lock of the server for that time, so no server starts in the middle.
-For a running job, it sends `SIGTERM` and waits until the process ends.
-
-`cancel` waits at most 30 seconds, and prints the new name of the job.
-The exit status is 0 when the job is in `cancelled/`, and 2 if no job has
-the ID. It is 1 for a job that already ended, for a job that ended in
-`done/` or `failed/` before the cancel, and after 30 seconds. After 30
-seconds, the `.cancel` file stays, so the server finishes the cancel
-later.
-
-### Commands
-
-| Command | What it does |
-| --- | --- |
-| `atama <job.md>`, `atama run <job.md>` | Runs a job. Flags: `--dry-run`, `--debug`, `--keep-runs <n>`. |
-| `atama status` | Shows the state of a run in this directory. Flags: `--tree`, `--watch`, `--interval`, `--run <id>`, `--list`. |
-| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--on-failed-job <value>`. |
-| `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
-| `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
-| `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
-| `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
-| `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
-| `atama jobserver stop` | Stops the server of the root, which first cancels its running jobs. The pending jobs stay. |
-
-Each `atama jobserver` command takes `--root <dir>`.
-
-### Use the job server
+The queue is a directory, by default `~/.atama/jobserver`, and the folder of a
+job file is the state of the job. [JOBSERVER.md](JOBSERVER.md) describes the life
+cycle of a job, failures, recovery, cancel and the settings.
 
 ```sh
 # Run the server (in its own terminal, or with nohup, launchd or systemd)
@@ -745,176 +603,25 @@ atama jobserver cancel report
 atama jobserver stop
 ```
 
-`--at` takes `now`, a local time such as `2026-12-14 02:00`, or a time with
-an offset, such as `2026-12-14T02:00:00+01:00`. Atama parses the job
-first, so an invalid job does not go into the queue.
+To try the read-only commands without a server, use the sample root:
+`atama jobserver list --root jobs/server-sample`. Do not start a server on it
+(see [Try the sample root](JOBSERVER.md#try-the-sample-root)).
 
-`ps` shows the current task and action of each running job, from the same
-`state.json` that `atama status` reads. An agent action also shows its
-round, step, iteration or turn:
+## Commands
 
-```text
-ID          PID   ELAPSED  TASK             ACTION
-build-docs  4242  14m02s   Write the guide  agent:summarizer (claude-haiku)  round 2/4
-```
+| Command | What it does |
+| --- | --- |
+| `atama <job.md>`, `atama run <job.md>` | Runs a job. Flags: `--dry-run`, `--debug`, `--keep-runs <n>`. |
+| `atama status` | Shows the state of a run in this directory. Flags: `--tree`, `--watch`, `--interval`, `--run <id>`, `--list`. |
+| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--on-failed-job <value>`. |
+| `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
+| `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
+| `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
+| `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
+| `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
+| `atama jobserver stop` | Stops the server of the root, which first cancels its running jobs. The pending jobs stay. |
 
-`logs` looks for the job in `running/`, then in `pending/`, then in the
-ended folders, and takes the newest one. With `--follow`, it waits for a
-pending job until it runs, and stops when the job is in an ended folder.
-A requeued job goes back to `pending/` with its log, so `--follow` waits
-for its second start and prints both attempts. The exit status is 0 for
-a job that ends in `done/`, and 1 for another job.
-For `ps <id>` and `logs`, the exit status is 2 if no job has the ID.
-
-### Try the sample root
-
-`jobs/server-sample/` is a root with sample jobs in each state. A real
-server made its files. You can read it with `list`, `ps` and `logs`, and
-no server must run:
-
-```text
-jobs/server-sample/
-├── jobserver.conf                       settings of the server
-├── jobserver.log                        one line for each start and end
-├── pending/
-│   ├── weekly-report.md                 the job file
-│   ├── weekly-report.schedule           at: 2099-01-04 02:00
-│   └── clean-temp-files.{md,schedule}
-├── running/
-│   ├── build-docs-site.md
-│   ├── build-docs-site.schedule
-│   ├── build-docs-site.status.json      the record of the server
-│   ├── build-docs-site.pid
-│   ├── build-docs-site.log              stdout and stderr of the job
-│   └── run-test-matrix.{md,schedule,status.json,pid,log}
-├── done/
-│   ├── 20261214-nightly-backup-check.{md,schedule,status.json,log}
-│   └── 20261215-sync-photo-archive.{md,schedule,status.json,log}   attempt 2
-├── failed/
-│   └── 20261214-fetch-weather-report.{md,schedule,status.json,log}
-├── cancelled/
-│   └── 20261215-export-user-data.{md,schedule,status.json,log}     was running
-└── runs/
-    ├── build-docs-site/20261214-153310-3089/{state.json,events.jsonl}
-    └── ...                              one directory for each job run
-```
-
-`ps --tree` shows the tasks and the actions of each running job, with the
-same tree as `atama status --tree`:
-
-```text
-$ atama jobserver ps --root jobs/server-sample --tree
-build-docs-site  PID 1  3m48s
-Build docs site  running  3m48s  (run 20261214-153310-3089)
-├── ✓ Fetch sources  0s
-└── ▶ Render pages  3m48s
-    ├── ✓ bash echo rendering  0s
-    └── ▶ bash sleep 3600  3m48s
-
-run-test-matrix  PID 1  3m20s
-Run test matrix  running  3m20s  (run 20261214-153338-3861)
-└── ▶ Test  3m20s
-    ├── ▶ bash sleep 3600  3m20s
-    ├── ▶ bash sleep 3600  3m20s
-    └── ▶ bash sleep 3600  3m20s
-```
-
-Also try `atama jobserver list --root jobs/server-sample` and
-`atama jobserver logs --root jobs/server-sample fetch-weather-report`.
-The running jobs have the PID 1, so `ps` shows them as running. Do not
-start a server on this directory, because the server changes its files.
-To start one, copy the directory first. See `jobs/server-sample/README.md`.
-
-<details>
-<summary>Job IDs, the schedule file and the settings</summary>
-
-The job ID comes from the title of the job. Atama keeps the first five
-words, in lowercase, with only ASCII letters and digits, and puts `-`
-between the words. For example, `# Research & build: Rust CLI (v2.1)`
-gets the ID `research-build-rust-cli-v21`. If a pending or running job
-has the same ID, the new job gets `-2`, `-3` and so on.
-
-A schedule file has one `<key>: <value>` line for each setting. Only `at`
-is necessary:
-
-```text
-at: 2026-12-14T02:00:00+01:00
-workdir: /Users/me/code/docs
-max_restarts: 3
-on_failed_job: retry
-args: --keep-runs 5
-```
-
-`on_failed_job` overrides `on_failed_job` of the server for this job.
-Without the line, the job uses the value of the server.
-
-You can also copy a job file and write its schedule file by hand. Write
-the job file first, and give it the job ID of its title as its name.
-
-The job process gets these settings:
-
-- The working directory is `workdir:` of the schedule file.
-- The log `running/<id>.log` gets stdout and stderr of the job.
-- `ATAMA_STATE_DIR` is `runs/<id>/` in the root, so
-  `ATAMA_STATE_DIR=<root>/runs/<id> atama status --tree` also shows the
-  job.
-- The job gets the environment variables of the server, with the API keys.
-
-When the server starts, it recovers each job in `running/`. It does the
-same at each tick for a job file that you put into `running/` yourself:
-
-1. If the job ended before the server stopped, the server moves it to
-   `done/` or `failed/`.
-2. If the process of the job still runs, the server adopts it. The command
-   line of the process must name `running/<id>.md`. When the process ends,
-   the status in its `state.json` decides between `done/` and `failed/`.
-3. If the process is gone and its `state.json` says `succeeded`, the job
-   goes to `done/`.
-4. Else, the server starts the job again, from its first task, and the
-   log of the job gets `atama jobserver: restart <n> of <max>, the
-   process <pid> is gone`.
-
-To move each lost job to `failed/` and restart none, give
-`--ignore-failed-jobs` or set `ignore_failed_job: true`. A restart runs
-the whole job again, so use `skip_if:` for tasks whose work must not run
-twice. If you move the job file of a running job out of `running/`, the
-job goes on. When it ends, the server writes its status file next to the
-job file, and moves nothing.
-
-The file `jobserver.conf` in the root holds the settings of the server.
-It is optional. A flag of `start` replaces the value of the file:
-
-```text
-# The time between two ticks (default 1s): s, m, h or d
-poll: 1s
-# The most jobs that run at the same time (default 1)
-max_jobs_running: 2
-# true moves each lost job to failed/ at the start (default false)
-ignore_failed_job: false
-# What to do with a job that fails: ignore, retry or requeue (default ignore).
-# on_failed_job in the schedule file of a job overrides it for that job
-on_failed_job: ignore
-# Delete a job of done/ that ended more than 30 days ago (default 30d)
-clean_done_job: 30d
-# The same for cancelled/. `never` keeps all jobs (default 30d)
-clean_cancelled_job: never
-```
-
-The server reads the file at its start, and `list` shows the settings on
-its second line. The cleanup deletes the files of each old job, and the
-run directories of the job in `runs/<id>/`. It also deletes each run
-directory that no job names and that did not change for
-`clean_done_job`. It never deletes a file in `pending/`, `running/` or
-`failed/`. The server writes one line to `jobserver.log` for each deleted
-job.
-
-At `SIGINT`, `SIGTERM` or `SIGHUP`, the server finishes its tick and
-stops. `atama jobserver stop` sends `SIGTERM` to the server, and waits
-until it stops. `tail -f` on a log also works, but `tail -F` stops when
-the server moves the log. The plan of the job server is in
-`plans/job-server-queue.md`.
-
-</details>
+Each `atama jobserver` command takes `--root <dir>`.
 
 ## Development
 
@@ -960,11 +667,10 @@ quantization and context length:
 To set `context_window=` of a profile, use the `CONTEXT` column, or the
 context length that `ollama show <model>` prints.
 
-If you run a local model with llama.cpp or mlx-lm, two other scripts list
-the models. Without a host, each script lists the models that you
-downloaded to this machine. Then it lists the models of the server on
-`localhost:8080`, if a server answers there. With a host, it lists only
-the models of the server on that host.
+For llama.cpp or mlx-lm, two other scripts list the models. Without a host,
+each script lists the models on this machine, and then those of the server
+on `localhost:8080`, if one answers. With a host, it lists only the models of
+the server on that host.
 
 ```bash
 ./llamacpp-list-models.sh                    # GGUF files and llama-server on localhost:8080
@@ -975,9 +681,10 @@ the models of the server on that host.
 ./mlx-list-models.sh mac-mini:8081           # mlx_lm.server on another host
 ```
 
-`llamacpp-list-models.sh` searches `LLAMA_CACHE` (else the default cache
-of llama.cpp) and the Hugging Face cache. It reads the quantization from
-the file name, and it shows a split model as one line. For a running
-`llama-server`, the `CONTEXT` column is the context size of the server.
+`llamacpp-list-models.sh` searches `LLAMA_CACHE` (else the default cache of
+llama.cpp) and the Hugging Face cache. It reads the quantization from the
+file name, and shows a split model as one line. For a running `llama-server`,
+the `CONTEXT` column is the context size of the server.
+
 `mlx-list-models.sh` searches the Hugging Face cache, and reads the
 quantization and the context length from `config.json`.
