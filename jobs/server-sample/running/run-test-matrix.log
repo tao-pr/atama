@@ -1,0 +1,5 @@
+Job: Run test matrix
+  - Test: (parallel) bash sleep 3600; bash sleep 3600; bash sleep 3600
+
+2026-12-14 15:33:38 [Test] start
+2026-12-14 15:33:38 [Test] running 3 actions in parallel

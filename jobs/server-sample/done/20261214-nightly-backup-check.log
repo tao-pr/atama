@@ -1,0 +1,14 @@
+Job: Nightly backup check
+  - List backups: bash echo backup-2026-12-13.tar.gz
+  - Report: bash echo backup check passed
+
+2026-12-14 15:33:38 [List backups] start
+2026-12-14 15:33:38 [List backups] $ bash echo backup-2026-12-13.tar.gz
+2026-12-14 15:33:38 [List backups] | backup-2026-12-13.tar.gz
+2026-12-14 15:33:38 [List backups] succeeded
+2026-12-14 15:33:38 [Report] start
+2026-12-14 15:33:38 [Report] $ bash echo backup check passed
+2026-12-14 15:33:38 [Report] | backup check passed
+2026-12-14 15:33:38 [Report] succeeded
+job succeeded
+atama jobserver: exit 0 after 1s

@@ -389,6 +389,9 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
                 restarts,
                 tasks,
             };
+            // After a signal, the job did not fail or succeed: the watcher
+            // thread writes `stopped`, and stops Atama.
+            crate::signals::wait_if_stopping();
             self.progress.finish(&report);
             let result = if report.succeeded() {
                 "succeeded"

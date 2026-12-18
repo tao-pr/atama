@@ -1,0 +1,11 @@
+{"time":"2026-12-15T21:37:35+01:00","event":"job_started"}
+{"time":"2026-12-15T21:37:35+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_started","task":"Collect","attempt":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_started","task":"Collect","action":0}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_ended","task":"Collect","action":0,"status":"succeeded"}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_ended","task":"Collect","status":"succeeded","attempts":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"task_started","task":"Export","attempt":1}
+{"time":"2026-12-15T21:37:35+01:00","event":"action_started","task":"Export","action":0}
+{"time":"2026-12-15T21:37:41+01:00","event":"action_ended","task":"Export","action":0,"status":"failed","error":"`sleep` failed with signal: 15 (SIGTERM): "}
+{"time":"2026-12-15T21:37:41+01:00","event":"task_ended","task":"Export","status":"failed","attempts":1}
+{"time":"2026-12-15T21:37:41+01:00","event":"job_ended","status":"stopped","error":"stopped by signal 15"}

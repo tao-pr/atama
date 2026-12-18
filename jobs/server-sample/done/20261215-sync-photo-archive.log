@@ -1,0 +1,27 @@
+Job: Sync photo archive
+  - Prepare: bash echo preparing the archive
+  - Sync: bash ./fail_once.sh ./atama-sync-marker
+
+2026-12-15 21:37:35 [Prepare] start
+2026-12-15 21:37:35 [Prepare] $ bash echo preparing the archive
+2026-12-15 21:37:35 [Prepare] | preparing the archive
+2026-12-15 21:37:35 [Prepare] succeeded
+2026-12-15 21:37:35 [Sync] start
+2026-12-15 21:37:35 [Sync] $ bash ./fail_once.sh ./atama-sync-marker
+2026-12-15 21:37:35 [Sync] failed: `bash ./fail_once.sh ./atama-sync-marker`: `./fail_once.sh` failed with exit status: 1: failed on purpose at the first run
+job failed
+atama jobserver: exit 1 after 1s, retry (attempt 2 of 2)
+Job: Sync photo archive
+  - Prepare: bash echo preparing the archive
+  - Sync: bash ./fail_once.sh ./atama-sync-marker
+
+2026-12-15 21:37:36 [Prepare] start
+2026-12-15 21:37:36 [Prepare] $ bash echo preparing the archive
+2026-12-15 21:37:36 [Prepare] | preparing the archive
+2026-12-15 21:37:36 [Prepare] succeeded
+2026-12-15 21:37:36 [Sync] start
+2026-12-15 21:37:36 [Sync] $ bash ./fail_once.sh ./atama-sync-marker
+2026-12-15 21:37:36 [Sync] | succeeded, because ./atama-sync-marker exists
+2026-12-15 21:37:36 [Sync] succeeded
+job succeeded
+atama jobserver: exit 0 after 1s

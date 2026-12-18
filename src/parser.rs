@@ -1198,7 +1198,7 @@ fn unquote_option(text: &str) -> Result<String, String> {
 /// backslash. Other text, and the spaces inside quotes, do not change.
 ///
 /// Fails if a quote has no closing quote.
-fn split_quoted(text: &str) -> Result<Vec<String>, String> {
+pub(crate) fn split_quoted(text: &str) -> Result<Vec<String>, String> {
     let mut params = Vec::new();
     let mut param = String::new();
     // A param can be empty only if it has quotes, as in `""`.

@@ -848,6 +848,9 @@ impl<'a> AgentToolLoop<'a> {
         let mut last_prompt: Option<(u64, usize)> = None;
         let mut compactions = 0;
         loop {
+            if crate::signals::stopping() {
+                return Err(format!("`{}` stopped by a signal", self.label()));
+            }
             let now = (self.clock)();
             let step = match budget.check_time(now).and_then(|()| budget.start_step()) {
                 Ok(step) => step,
@@ -1064,6 +1067,9 @@ impl<'a> AgentToolLoop<'a> {
             messages.push(Message::Assistant(reply));
             let count = calls.len();
             for (index, call) in calls.into_iter().enumerate() {
+                if crate::signals::stopping() {
+                    return Err(format!("`{}` stopped by a signal", self.label()));
+                }
                 if let Err(reason) = budget.check_time((self.clock)()) {
                     return Err(self.stop_error(&reason, &checks, last_failure));
                 }

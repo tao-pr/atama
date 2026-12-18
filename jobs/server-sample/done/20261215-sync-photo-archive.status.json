@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "sync-photo-archive",
+  "trigger_at": "2026-12-15T21:37:35+01:00",
+  "workdir": "/tmp",
+  "started_at": "2026-12-15T21:37:36+01:00",
+  "ended_at": "2026-12-15T21:37:37+01:00",
+  "pid": 67089,
+  "exit_code": 0,
+  "starts": 1,
+  "attempt": 2,
+  "requeued_at": null,
+  "cancelled_at": null,
+  "was": null,
+  "state_dir": "runs/sync-photo-archive",
+  "run_ids": [
+    "20261215-213735-67022",
+    "20261215-213736-67089"
+  ]
+}

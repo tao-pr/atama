@@ -107,3 +107,31 @@ fn passes_the_signal_on_to_a_group_that_starts_during_the_grace_time() {
     assert!(!still_runs(stubborn));
     assert!(!still_runs(late_child));
 }
+
+#[test]
+fn wait_for_holds_waits_until_each_hold_ends() {
+    use atama::signals::{hold, holds, wait_for_holds};
+
+    let _lock = LOCK.lock().unwrap();
+    assert_eq!(holds(), 0);
+    assert_eq!(wait_for_holds(Duration::from_secs(1)), 0);
+
+    let first = hold();
+    let second = hold();
+    assert_eq!(holds(), 2);
+    drop(second);
+    // A hold that lives makes the wait end at its grace time.
+    let start = Instant::now();
+    assert_eq!(wait_for_holds(Duration::from_millis(50)), 1);
+    assert!(start.elapsed() >= Duration::from_millis(50));
+
+    // A hold that ends during the wait ends the wait.
+    let ender = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        drop(first);
+    });
+    let start = Instant::now();
+    assert_eq!(wait_for_holds(Duration::from_secs(5)), 0);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    ender.join().unwrap();
+}
