@@ -1,52 +1,40 @@
 <svg width="940" height="480" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 480" role="img" aria-label="Components of the job server and the files of the root directory">
 <style>
 :root {
-    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #59636e;
-    --box: #f6f8fa; --box-line: #d1d9e0;
-    --pending: #fff8c5; --pending-line: #d4a72c;
-    --running: #ddf4ff; --running-line: #54aeff;
-    --done: #dafbe1; --done-line: #4ac26b;
-    --failed: #ffebe9; --failed-line: #ff8182;
-    --cancelled: #eaeef2; --cancelled-line: #8c959f;
-    --root: #fbfbfc;
-  }
-@media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #9198a1;
-      --box: #161b22; --box-line: #3d444d;
-      --pending: #3b2e00; --pending-line: #bb8009;
-      --running: #0c2d6b; --running-line: #388bfd;
-      --done: #0f3d1f; --done-line: #2ea043;
-      --failed: #4c1014; --failed-line: #da3633;
-      --cancelled: #212830; --cancelled-line: #656c76;
-      --root: #10151c;
-    }
-  }
-
-svg text { fill: var(--fg); font: 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
-svg .mono { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
-svg .small { font-size: 11.5px; fill: var(--muted); }
-svg .title { font-weight: 600; }
-svg .edge { stroke: var(--line); stroke-width: 1.4; fill: none; }
-svg .dash { stroke-dasharray: 5 4; }
-svg .box { fill: var(--box); stroke: var(--box-line); stroke-width: 1.2; }
-svg .root { fill: var(--root); stroke: var(--box-line); stroke-width: 1.2; stroke-dasharray: 6 4; }
-svg .pending { fill: var(--pending); stroke: var(--pending-line); stroke-width: 1.4; }
-svg .running { fill: var(--running); stroke: var(--running-line); stroke-width: 1.4; }
-svg .done { fill: var(--done); stroke: var(--done-line); stroke-width: 1.4; }
-svg .failed { fill: var(--failed); stroke: var(--failed-line); stroke-width: 1.4; }
-svg .cancelled { fill: var(--cancelled); stroke: var(--cancelled-line); stroke-width: 1.4; }
+  color-scheme: light;
+  --bg: #ffffff; --fg: #0a0a0a; --muted: #2b2b2b; --line: #0a0a0a;
+  --box: #ffffff; --root: #ffffff;
+  --pending: #ffb454; --running: #38bdf8; --done: #34d399;
+  --failed: #f472b6; --cancelled: #ececec;
+  --sans: "SF Pro Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+svg text { fill: var(--fg); font: 600 13px var(--sans); }
+svg .mono { font: 700 12px var(--mono); }
+svg .small { font-size: 11.5px; font-weight: 600; }
+svg .title { font-weight: 800; }
+svg .label { stroke: var(--bg); stroke-width: 4; stroke-linejoin: round; paint-order: stroke; }
+svg .edge { stroke: var(--line); stroke-width: 2; fill: none; stroke-linejoin: round; }
+svg .dash { stroke-dasharray: 6 4; }
+svg .box, svg .pending, svg .running, svg .done, svg .failed, svg .cancelled { stroke: var(--line); stroke-width: 2.5; stroke-linejoin: round; }
+svg .root { fill: var(--root); stroke: var(--line); stroke-width: 2.5; stroke-dasharray: 8 5; }
+svg .box { fill: var(--box); }
+svg .pending { fill: var(--pending); }
+svg .running { fill: var(--running); }
+svg .done { fill: var(--done); }
+svg .failed { fill: var(--failed); }
+svg .cancelled { fill: var(--cancelled); }
 svg .arrowhead { fill: var(--line); }
 </style>
 <rect width="100%" height="100%" fill="var(--bg)"/>
   <defs>
-    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
       <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
     </marker>
   </defs>
 
   <!-- CLI column -->
-  <text x="30" y="40" class="title">CLI (you, a script, cron)</text>
+  <text x="30" y="40" class="label title">CLI (you, a script, cron)</text>
   <rect x="30" y="120" width="200" height="56" rx="6" class="box"/>
   <text x="130" y="144" text-anchor="middle" class="mono">atama jobserver submit</text>
   <text x="130" y="163" text-anchor="middle" class="small">parse, copy (.tmp + rename)</text>
@@ -60,7 +48,7 @@ svg .arrowhead { fill: var(--line); }
 
   <!-- Root -->
   <rect x="300" y="30" width="300" height="420" rx="10" class="root"/>
-  <text x="316" y="52" class="title">{root}/</text>
+  <text x="316" y="52" class="label title">{root}/</text>
 
   <rect x="320" y="64" width="260" height="34" rx="5" class="box"/>
   <text x="332" y="86" class="mono">jobserver.conf, jobserver.lock</text>
@@ -81,8 +69,8 @@ svg .arrowhead { fill: var(--line); }
   <text x="419" y="286" class="small">date-id.*</text>
   <text x="419" y="268" class="mono">failed/</text>
   <rect x="498" y="248" width="82" height="48" rx="5" class="cancelled"/>
-  <text x="506" y="286" class="small">date-id.*</text>
-  <text x="506" y="268" class="mono">cancelled/</text>
+  <text x="502.5" y="286" class="small">date-id.*</text>
+  <text x="502.5" y="268" class="mono">cancelled/</text>
 
   <rect x="320" y="310" width="260" height="66" rx="5" class="box"/>
   <text x="332" y="330" class="mono">runs/&lt;id&gt;/&lt;run id&gt;/</text>
@@ -109,34 +97,34 @@ svg .arrowhead { fill: var(--line); }
 
   <path d="M230,320 C270,320 280,260 318,240" class="edge dash" marker-end="url(#a1)"/>
   <path d="M230,336 L318,340" class="edge dash" marker-end="url(#a1)"/>
-  <text x="244" y="366" class="small">read</text>
+  <text x="244" y="366" class="label small">read</text>
 
-  <path d="M130,434 L130,466 L935,466 L935,40 L795,40 L795,58" class="edge dash" marker-end="url(#a1)"/>
-  <text x="140" y="460" class="small">SIGTERM to the PID in jobserver.lock</text>
+  <path d="M130,434 L130,470 L935,470 L935,40 L795,40 L795,58" class="edge dash" marker-end="url(#a1)"/>
+  <text x="140" y="463" class="label small">SIGTERM to the PID in jobserver.lock</text>
 
   <!-- edges: server -->
   <path d="M690,80 L582,80" class="edge" marker-end="url(#a1)"/>
-  <text x="596" y="72" class="small">read conf, flock</text>
+  <text x="606" y="72" class="label small">read conf, flock</text>
 
   <path d="M690,104 L582,132" class="edge" marker-end="url(#a1)"/>
-  <text x="604" y="112" class="small">scan</text>
+  <text x="606" y="112" class="label small">scan</text>
 
   <path d="M690,122 L582,196" class="edge" marker-end="url(#a1)"/>
-  <text x="596" y="150" class="small">move, .pid,</text>
-  <text x="596" y="164" class="small">.status.json</text>
+  <text x="642" y="174" class="label small">move, .pid,</text>
+  <text x="642" y="188" class="label small">.status.json</text>
 
   <path d="M770,136 L770,268" class="edge" marker-end="url(#a1)"/>
-  <text x="778" y="196" class="small">spawn (setsid)</text>
-  <text x="778" y="211" class="small">stdout + stderr → log</text>
-  <text x="778" y="226" class="small">ATAMA_STATE_DIR</text>
-  <text x="778" y="241" class="small">cwd = workdir</text>
+  <text x="778" y="196" class="label small">spawn (setsid)</text>
+  <text x="778" y="211" class="label small">stdout + stderr → log</text>
+  <text x="778" y="226" class="label small">ATAMA_STATE_DIR</text>
+  <text x="778" y="241" class="label small">cwd = workdir</text>
 
   <path d="M690,290 L582,224" class="edge" marker-end="url(#a1)"/>
-  <text x="606" y="282" class="small">append log</text>
+  <text x="606" y="282" class="label small">append log</text>
 
   <path d="M690,320 L582,344" class="edge" marker-end="url(#a1)"/>
-  <text x="604" y="324" class="small">state.json</text>
+  <text x="604" y="324" class="label small">state.json</text>
 
   <path d="M900,120 L925,120 L925,412 L582,412" class="edge" marker-end="url(#a1)"/>
-  <text x="600" y="405" class="small">server log</text>
+  <text x="606" y="405" class="label small">server log</text>
 </svg>
