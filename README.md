@@ -688,3 +688,15 @@ the `CONTEXT` column is the context size of the server.
 
 `mlx-list-models.sh` searches the Hugging Face cache, and reads the
 quantization and the context length from `config.json`.
+
+## License
+
+Atama is available under the GNU Affero General Public License, version 3 only
+(`AGPL-3.0-only`). The full text is in [LICENSE](LICENSE).
+
+- You can use, change and share Atama, also in commercial projects.
+- If you share Atama or a work based on it, keep the copyright and license notices.
+- If you distribute a work based on Atama, you must release its source under the same license.
+- If you change Atama and users interact with it over a network, you must offer them the source of your version.
+
+This list is only a summary. The text in `LICENSE` applies.
