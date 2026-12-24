@@ -1,0 +1,16 @@
+2026-12-14 15:33:10 job server started, PID 3083, root jobs/server-sample, poll 1s  max_jobs_running 4  ignore_failed_job false  clean_done_job 30d  clean_cancelled_job 30d
+2026-12-14 15:33:10 build-docs-site: started, PID 1
+2026-12-14 15:33:38 nightly-backup-check: started, PID 3860
+2026-12-14 15:33:38 run-test-matrix: started, PID 1
+2026-12-14 15:33:39 nightly-backup-check: exit 0 after 1s, moved to done/20261214-nightly-backup-check.md
+2026-12-14 15:33:48 fetch-weather-report: started, PID 4162
+2026-12-14 15:33:49 fetch-weather-report: exit 1 after 1s, moved to failed/20261214-fetch-weather-report.md
+2026-12-15 21:37:35 job server started, PID 67018, root jobs/server-sample, poll 1s  max_jobs_running 4  ignore_failed_job false  on_failed_job retry  clean_done_job 30d  clean_cancelled_job 30d
+2026-12-15 21:37:35 export-user-data: started, PID 67021
+2026-12-15 21:37:35 sync-photo-archive: started, PID 67022
+2026-12-15 21:37:36 sync-photo-archive: exit 1 after 1s, retry (attempt 2 of 2)
+2026-12-15 21:37:36 sync-photo-archive: started, PID 67089
+2026-12-15 21:37:37 sync-photo-archive: exit 0 after 1s, moved to done/20261215-sync-photo-archive.md
+2026-12-15 21:37:41 export-user-data: cancel, SIGTERM to the process group 67021
+2026-12-15 21:37:42 export-user-data: exit 143 after 7s, cancelled, moved to cancelled/20261215-export-user-data.md
+2026-12-15 21:37:42 job server stopped

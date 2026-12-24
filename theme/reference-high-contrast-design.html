@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>High-contrast design reference (sample data)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "SF Pro Display", "Inter", -apple-system, sans-serif;
+    background: #ffffff;
+    color: #0a0a0a;
+    padding: 28px 20px;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 14px; margin-bottom: 20px;
+    border-bottom: 3px solid #0a0a0a; padding-bottom: 16px;
+  }
+  .title h1 { font-size: 1.55rem; letter-spacing: 0.2px; color: #0a0a0a; }
+  .title p { color: #3a3a3a; font-size: 0.82rem; margin-top: 5px; font-weight: 600; }
+  .verdict {
+    display: flex; align-items: center; gap: 10px;
+    border: 3px solid #0a0a0a; background: #ffffff;
+    padding: 10px 18px; border-radius: 14px;
+  }
+  .dot {
+    width: 15px; height: 15px; border-radius: 50%;
+    background: #ffb454; border: 2px solid #0a0a0a;
+    box-shadow: 0 0 0 2px #fff inset;
+  }
+  .verdict .v { font-size: 1.05rem; font-weight: 800; color: #0a0a0a; text-transform: uppercase; letter-spacing: 1.5px; }
+  .verdict .r { font-size: 0.75rem; color: #3a3a3a; font-weight: 600; }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; }
+  .card {
+    background: #ffffff; border: 3px solid #0a0a0a; border-radius: 16px;
+    padding: 16px 18px;
+  }
+  .card .label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 1.4px; color: #0a0a0a; font-weight: 800; margin-bottom: 8px; display: flex; justify-content: space-between; gap: 8px; }
+  .card .value { font-size: 1.7rem; font-weight: 800; color: #0a0a0a; letter-spacing: -0.5px; }
+  .card .sub { font-size: 0.78rem; color: #2b2b2b; font-weight: 600; margin-top: 5px; line-height: 1.35; }
+  .bar { height: 12px; border-radius: 6px; background: #ececec; border: 2px solid #0a0a0a; margin-top: 12px; overflow: hidden; }
+  .bar > div { height: 100%; border-right: 2px solid #0a0a0a; }
+  .bar.cpu > div { background: #34d399; }
+  .bar.mem > div { background: #f59e0b; }
+  .bar.gpu > div { background: #a78bfa; }
+  .bar.disk > div { background: #38bdf8; }
+  .bar.slots > div { background: #f472b6; }
+
+  .spec-strip { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
+  .chip {
+    background: #ffffff; border: 2px solid #0a0a0a; border-radius: 999px;
+    padding: 6px 13px; font-size: 0.74rem; color: #0a0a0a; font-weight: 600;
+  }
+  .chip b { font-weight: 800; }
+
+  .section-title { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 1.6px; color: #0a0a0a; font-weight: 800; margin: 22px 0 10px; border-bottom: 2px solid #0a0a0a; padding-bottom: 6px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+  th { text-align: left; color: #0a0a0a; text-transform: uppercase; letter-spacing: 1.1px; font-size: 0.66rem; font-weight: 800; padding: 9px 10px; border-bottom: 3px solid #0a0a0a; }
+  td { padding: 10px; border-bottom: 2px solid #0a0a0a; color: #0a0a0a; font-weight: 600; }
+  tr:last-child td { border-bottom: none; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .table-card { padding: 0; }
+
+  .footer { text-align: center; color: #0a0a0a; font-size: 0.74rem; font-weight: 600; margin-top: 20px; border-top: 2px solid #0a0a0a; padding-top: 12px; }
+  .ok { color: #0a0a0a; font-weight: 800; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+</style>
+</head>
+<body>
+<!-- A reference for the design only. All names and values are invented sample data. -->
+<div class="wrap">
+  <header>
+    <div class="title">
+      <h1>👻 Example · Status</h1>
+      <p>Monday, 2030-01-07 · 12:00 UTC · Example computer</p>
+    </div>
+    <div class="verdict">
+      <span class="dot"></span>
+      <div>
+        <div class="v">Busy</div>
+        <div class="r">1 reply running on example-model</div>
+      </div>
+    </div>
+  </header>
+
+  <div class="spec-strip">
+    <span class="chip">Chip <b>Example chip</b></span>
+    <span class="chip">CPU <b>10 cores</b> (5 Type A · 5 Type B)</span>
+    <span class="chip">GPU <b>10 cores · Example API</b></span>
+    <span class="chip">System <b>Example OS 1.0</b></span>
+    <span class="chip">Context <b>10,000 tokens</b></span>
+    <span class="chip"><b>2</b> active chats (15 min)</span>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="label"><span>CPU</span><span>10% all cores</span></div>
+      <div class="value">1.00</div>
+      <div class="sub">load avg · 1.00 · 1.00</div>
+      <div class="bar cpu"><div style="width:10%"></div></div>
+    </div>
+    <div class="card">
+      <div class="label"><span>Memory</span><span>50 / 100 GB</span></div>
+      <div class="value">50%</div>
+      <div class="sub">wired 20 GB · compressed 5 GB · cached 25 GB · swap 0 GB</div>
+      <div class="bar mem"><div style="width:50%"></div></div>
+    </div>
+    <div class="card">
+      <div class="label"><span>GPU</span><span>20% · 30 / 100 GB</span></div>
+      <div class="value">30%</div>
+      <div class="sub">Example API · sample memory</div>
+      <div class="bar gpu"><div style="width:30%"></div></div>
+    </div>
+    <div class="card">
+      <div class="label"><span>Disk</span><span>400 GB free</span></div>
+      <div class="value">60%</div>
+      <div class="sub">400 GB free of 1000 GB</div>
+      <div class="bar disk"><div style="width:60%"></div></div>
+    </div>
+  </div>
+
+  <div class="section-title">Services</div>
+  <div class="grid">
+    <div class="card">
+      <div class="label"><span>Example web</span><span class="ok">running</span></div>
+      <div class="value" style="font-size:1.15rem;">pid 1001</div>
+      <div class="sub">uptime 1 h 00 min · 5% of one core · 100 MB</div>
+    </div>
+    <div class="card">
+      <div class="label"><span>Database</span><span class="ok">up</span></div>
+      <div class="value" style="font-size:1.15rem;">Example DB</div>
+      <div class="sub">scheduler pid 1002 · 20 MB · proxy pid 1003 · 20 MB</div>
+    </div>
+  </div>
+
+  <div class="section-title">Model</div>
+  <div class="card">
+    <div class="label"><span>Loaded model</span></div>
+    <div class="value" style="font-size:1.25rem;">example-model</div>
+    <div class="sub">Example runtime · 10,000 token context window · 2 slots</div>
+    <div class="bar slots"><div style="width:50%"></div></div>
+    <div class="sub" style="margin-top:8px;">1 reply running · 0 waiting · 50% of slots in use</div>
+  </div>
+
+  <div class="section-title">Processes &amp; runtimes</div>
+  <div class="card table-card" style="padding:0;">
+    <table>
+      <thead><tr><th>Process</th><th>PID</th><th class="num">CPU</th><th class="num">Memory</th></tr></thead>
+      <tbody>
+        <tr><td>Example web</td><td>1001</td><td class="num">5% of one core</td><td class="num">100 MB</td></tr>
+        <tr><td>Example scheduler</td><td>1002</td><td class="num">0% of one core</td><td class="num">20 MB</td></tr>
+        <tr><td>Example proxy</td><td>1003</td><td class="num">0% of one core</td><td class="num">20 MB</td></tr>
+        <tr><td>Example runtime</td><td>1004</td><td class="num">10% of one core</td><td class="num">10 GB</td></tr>
+        <tr><td>Example helper A</td><td>1005</td><td class="num">0% of one core</td><td class="num">50 MB</td></tr>
+        <tr><td>Example helper B</td><td>1006</td><td class="num">0% of one core</td><td class="num">10 MB</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="footer">Design reference · all values are invented sample data</div>
+</div>
+</body>
+</html>

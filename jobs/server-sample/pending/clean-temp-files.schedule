@@ -1,0 +1,4 @@
+# atama jobserver submit, 2026-12-14T15:33:07+01:00
+# job file: clean-temp-files.md
+at: 2099-01-01T03:30:00+01:00
+workdir: /tmp

@@ -1,0 +1,4 @@
+# atama jobserver submit, 2026-12-14T15:33:07+01:00
+# job file: weekly-report.md
+at: 2099-01-04T02:00:00+01:00
+workdir: /tmp

@@ -1,0 +1,10 @@
+{"time":"2026-12-14T15:33:10+01:00","event":"job_started"}
+{"time":"2026-12-14T15:33:10+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-14T15:33:10+01:00","event":"task_started","task":"Fetch sources","attempt":1}
+{"time":"2026-12-14T15:33:10+01:00","event":"action_started","task":"Fetch sources","action":0}
+{"time":"2026-12-14T15:33:10+01:00","event":"action_ended","task":"Fetch sources","action":0,"status":"succeeded"}
+{"time":"2026-12-14T15:33:10+01:00","event":"task_ended","task":"Fetch sources","status":"succeeded","attempts":1}
+{"time":"2026-12-14T15:33:10+01:00","event":"task_started","task":"Render pages","attempt":1}
+{"time":"2026-12-14T15:33:10+01:00","event":"action_started","task":"Render pages","action":0}
+{"time":"2026-12-14T15:33:10+01:00","event":"action_ended","task":"Render pages","action":0,"status":"succeeded"}
+{"time":"2026-12-14T15:33:10+01:00","event":"action_started","task":"Render pages","action":1}

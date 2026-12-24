@@ -9,7 +9,13 @@
 //! only writes the signal number to a pipe. A watcher thread reads it, and
 //! calls [`terminate_groups`]: it sends the same signal to each running
 //! group, gives the groups [`GRACE`] to stop, and kills the groups that
-//! still run. Then Atama stops with the same signal.
+//! still run.
+//!
+//! An action that must finish its own stop, for example a Claude session
+//! that must get `user.interrupt`, takes a [`Hold`] with [`hold`]. After
+//! the groups, the watcher thread waits up to [`CLEANUP_GRACE`] until each
+//! hold ends. Then it calls the function of [`on_stop`], and Atama stops
+//! with the same signal. A second signal stops Atama at once.
 //!
 //! After the signal, Atama is stopping (see [`stopping`]). A thread that is
 //! about to start a command, and `main` when the job ends, wait for the
@@ -22,6 +28,10 @@ use std::time::Duration;
 /// before Atama kills them.
 pub const GRACE: Duration = Duration::from_secs(2);
 
+/// The longest time that Atama waits for the holds (see [`hold`]) after a
+/// signal, before it stops.
+pub const CLEANUP_GRACE: Duration = Duration::from_secs(5);
+
 /// The most process groups that the list holds. A command that starts when
 /// the list is full is not on the list, and a signal does not reach it.
 pub const SLOTS: usize = 256;
@@ -29,7 +39,7 @@ pub const SLOTS: usize = 256;
 #[cfg(unix)]
 mod unix {
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -37,6 +47,43 @@ mod unix {
 
     /// The ids of the running process groups. 0 is a free slot.
     static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
+
+    /// The number of holds that live (see [`hold`]).
+    static HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+    /// A guard of an action that must finish its own stop after a signal.
+    /// The watcher thread waits until it is dropped, for at most
+    /// [`super::CLEANUP_GRACE`].
+    #[derive(Debug)]
+    pub struct Hold(());
+
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            HOLDS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Takes a hold. Keep it while the action has work to finish at a
+    /// stop, and make the action return soon after [`stopping`] is true.
+    pub fn hold() -> Hold {
+        HOLDS.fetch_add(1, Ordering::SeqCst);
+        Hold(())
+    }
+
+    /// The number of holds that live.
+    pub fn holds() -> usize {
+        HOLDS.load(Ordering::SeqCst)
+    }
+
+    /// Waits until no hold lives, for at most `grace`. Returns the number
+    /// of holds that still live.
+    pub fn wait_for_holds(grace: Duration) -> usize {
+        let end = Instant::now() + grace;
+        while holds() > 0 && Instant::now() < end {
+            thread::sleep(Duration::from_millis(10));
+        }
+        holds()
+    }
 
     /// The write end of the pipe of the signal handler, or -1.
     static PIPE: AtomicI32 = AtomicI32::new(-1);
@@ -166,6 +213,7 @@ mod unix {
         thread::spawn(move || {
             let signal = read_signal(read_end);
             terminate_groups(signal, super::GRACE);
+            wait_for_holds(super::CLEANUP_GRACE);
             if let Some(function) = ON_STOP.get() {
                 function(signal);
             }
@@ -209,7 +257,21 @@ mod unix {
     /// The signal handler: marks Atama as stopping, and writes the signal
     /// number to the pipe.
     extern "C" fn handle(signal: libc::c_int) {
-        STOPPING.store(true, Ordering::SeqCst);
+        // A second signal stops Atama at once, also while the watcher
+        // thread waits for the groups and the holds.
+        if STOPPING.swap(true, Ordering::SeqCst) {
+            // Only a coverage build writes its data here. The write is not
+            // safe in a signal handler, but the tests that send a second
+            // signal wait in a system call.
+            #[cfg(coverage)]
+            write_coverage();
+            // SAFETY: `signal` and `raise` are safe in a signal handler.
+            unsafe {
+                libc::signal(signal, libc::SIG_DFL);
+                libc::raise(signal);
+            }
+            return;
+        }
         let byte = signal as u8;
         // SAFETY: `write` is safe in a signal handler, and `byte` lives
         // until it returns.
@@ -219,8 +281,8 @@ mod unix {
 
 #[cfg(unix)]
 pub use unix::{
-    Registered, install, kill_group, on_stop, register, running_groups, stopping, terminate_groups,
-    wait_if_stopping,
+    Hold, Registered, hold, holds, install, kill_group, on_stop, register, running_groups,
+    stopping, terminate_groups, wait_for_holds, wait_if_stopping,
 };
 
 /// On other systems, commands have no process groups, and Atama does not
@@ -244,7 +306,15 @@ mod other {
     }
 
     pub fn wait_if_stopping() {}
+
+    /// Does nothing on this system.
+    #[derive(Debug)]
+    pub struct Hold;
+
+    pub fn hold() -> Hold {
+        Hold
+    }
 }
 
 #[cfg(not(unix))]
-pub use other::{Registered, install, on_stop, register, stopping, wait_if_stopping};
+pub use other::{Hold, Registered, hold, install, on_stop, register, stopping, wait_if_stopping};

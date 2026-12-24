@@ -241,6 +241,9 @@ impl<'a> LongLoop<'a> {
                 "{name} has `success:`, but no judge: set `judge_model:` in the block"
             ));
         }
+        // After a signal, Atama waits for the hold, so that the loop
+        // removes its lock file. The lock goes first, then the hold.
+        let _hold = crate::signals::hold();
         let _lock = match &self.lock_path {
             Some(path) => Some(LoopLock::acquire(path)?),
             None => None,
@@ -264,7 +267,6 @@ impl<'a> LongLoop<'a> {
 
         for number in 1..=block.max_rounds {
             if crate::signals::stopping() {
-                crate::signals::wait_if_stopping();
                 return Err(format!("{name} stopped by a signal"));
             }
             let now = (self.clock)();
@@ -314,6 +316,11 @@ impl<'a> LongLoop<'a> {
                 RoundOutcome::Failed(error) => (None, None, Some(error)),
                 RoundOutcome::Fatal(error) => return Err(format!("{name}: {error}")),
             };
+            // The checks run commands, and no command starts after a
+            // signal.
+            if crate::signals::stopping() {
+                return Err(format!("{name} stopped by a signal"));
+            }
 
             let check = self.check(
                 output.as_deref(),

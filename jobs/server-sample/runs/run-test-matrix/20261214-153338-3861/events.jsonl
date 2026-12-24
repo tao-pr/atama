@@ -1,0 +1,6 @@
+{"time":"2026-12-14T15:33:38+01:00","event":"job_started"}
+{"time":"2026-12-14T15:33:38+01:00","event":"pass_started","restarts":0}
+{"time":"2026-12-14T15:33:38+01:00","event":"task_started","task":"Test","attempt":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_started","task":"Test","action":0}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_started","task":"Test","action":1}
+{"time":"2026-12-14T15:33:38+01:00","event":"action_started","task":"Test","action":2}

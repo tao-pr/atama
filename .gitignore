@@ -1,3 +1,4 @@
 /target
 .atama/
 output/
+jobs/server-sample/jobserver.lock

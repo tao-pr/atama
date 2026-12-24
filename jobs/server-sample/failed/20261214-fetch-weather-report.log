@@ -1,0 +1,13 @@
+Job: Fetch weather report
+  - Prepare: bash echo preparing
+  - Download: read_file ./missing-weather-report.json
+
+2026-12-14 15:33:48 [Prepare] start
+2026-12-14 15:33:48 [Prepare] $ bash echo preparing
+2026-12-14 15:33:48 [Prepare] | preparing
+2026-12-14 15:33:48 [Prepare] succeeded
+2026-12-14 15:33:48 [Download] start
+2026-12-14 15:33:48 [Download] $ read_file ./missing-weather-report.json
+2026-12-14 15:33:48 [Download] failed: `read_file ./missing-weather-report.json`: cannot read file `./missing-weather-report.json`: No such file or directory (os error 2)
+job failed
+atama jobserver: exit 1 after 1s

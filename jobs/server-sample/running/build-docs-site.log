@@ -1,0 +1,12 @@
+Job: Build docs site
+  - Fetch sources: bash echo sources ready
+  - Render pages: bash echo rendering; bash sleep 3600
+
+2026-12-14 15:33:10 [Fetch sources] start
+2026-12-14 15:33:10 [Fetch sources] $ bash echo sources ready
+2026-12-14 15:33:10 [Fetch sources] | sources ready
+2026-12-14 15:33:10 [Fetch sources] succeeded
+2026-12-14 15:33:10 [Render pages] start
+2026-12-14 15:33:10 [Render pages] $ bash echo rendering
+2026-12-14 15:33:10 [Render pages] | rendering
+2026-12-14 15:33:10 [Render pages] $ bash sleep 3600

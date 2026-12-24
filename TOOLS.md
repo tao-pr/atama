@@ -1,22 +1,21 @@
 # Tools
 
-This file lists the tools that the model of an agent can call, and tells
-which agents can use each tool. For the actions of a job file, see
+This file lists the tools that the model of an agent can call, and the agents
+that can use each tool. For the actions of a job file, see
 [ACTIONS.md](ACTIONS.md). For the format of a job file, see
 [README.md](README.md).
 
-A tool is different from an action. An action is one step of a task, and
-Atama runs it. A tool is a function that the model of an agent calls
-during its run. The model, not the job file, decides when to call a tool
-and with which arguments.
+An action is one step of a task, and Atama runs it. A tool is a function that
+the model of an agent calls during its run. The model, not the job file,
+decides when to call a tool and with which arguments.
 
 There are two kinds of tools:
 
 - A local tool is built into Atama. Atama runs it on this machine, in the
   working directory of Atama. Its files stay on this machine, so
   `success_check=` and the next actions can read them.
-- A provider tool is built into the API of the model provider. The
-  provider runs it on its own servers. Atama does not see its files.
+- A provider tool is built into the API of the model provider, which runs it
+  on its own servers. Atama does not see its files.
 
 ## All tools
 
@@ -57,8 +56,8 @@ the `/chat/completions` request (see
 ## Local tools
 
 The local tools are in `src/tools/`. They run the same code as the actions
-of the same name, so `read_file` as a tool and as an action read a file in
-the same way.
+of the same name, so `read_file` reads a file in the same way as a tool and as
+an action.
 
 These rules apply to every local tool:
 
@@ -87,9 +86,9 @@ If the command exits with a status that is not zero, the call fails with
 its stderr. The command runs with your permissions, so the model can run
 any command that you can run.
 
-With `max_time=`, the command stops at the deadline of the run. Atama kills
-the command and its child processes. With `protect=`, the command runs
-inside `sandbox-exec`, which denies the writes to the protected paths (see
+With `max_time=`, Atama kills the command and its child processes at the
+deadline of the run. With `protect=`, the command runs inside `sandbox-exec`,
+which denies the writes to the protected paths (see
 [Protected paths](ACTIONS.md#protected-paths)). Only macOS has
 `sandbox-exec`.
 
@@ -178,13 +177,14 @@ for approval before it runs. `autonomy=` sets which calls wait, and
 | `always_ask` | Each call. |
 
 `on_ask=prompt` asks you on the terminal, `on_ask=deny` denies the call, and
-`on_ask=judge` asks a judge model. See
-[Approval of the tool calls](ACTIONS.md#approval-of-the-tool-calls) for
-`coder` and `autonomous`, and
-[A judge for the calls that wait](ACTIONS.md#a-judge-for-the-calls-that-wait)
-for `claude-agent`. An `autonomous` agent can also block a call with
-`toolGuard=judge` (see [`agent:autonomous`](ACTIONS.md#agentautonomous)),
-but not together with `autonomy=`.
+`on_ask=judge` asks a judge model. For `coder` and `autonomous`, see
+[Approval of the tool calls](ACTIONS.md#approval-of-the-tool-calls). For
+`claude-agent`, see
+[A judge for the calls that wait](ACTIONS.md#a-judge-for-the-calls-that-wait).
+
+An `autonomous` agent can also block a call with `toolGuard=judge` (see
+[`agent:autonomous`](ACTIONS.md#agentautonomous)), but not together with
+`autonomy=`.
 
 ## Provider tools
 
@@ -255,6 +255,7 @@ Searches the content of the files of the container.
 Gets the content of a web page. The environment of the session must reach
 the web, so name a ```` ```claude-env:<name> ```` block with
 `allowed_hosts:`, or with `networking: unrestricted`, in `environment=`.
+
 `allowed_domains=` names the only hosts that the tool can reach, and
 `blocked_domains=` names the hosts that it cannot reach. Use one of the two
 lists, not both.

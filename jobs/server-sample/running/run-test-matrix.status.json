@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "id": "run-test-matrix",
+  "trigger_at": "2026-12-14T15:33:07+01:00",
+  "workdir": "/tmp",
+  "started_at": "2026-12-14T15:33:38+01:00",
+  "ended_at": null,
+  "pid": 1,
+  "exit_code": null,
+  "starts": 1,
+  "attempt": 1,
+  "requeued_at": null,
+  "cancelled_at": null,
+  "was": null,
+  "state_dir": "runs/run-test-matrix",
+  "run_ids": []
+}

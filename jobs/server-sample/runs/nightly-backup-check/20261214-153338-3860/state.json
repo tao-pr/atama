@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "run_id": "20261214-153338-3860",
+  "pid": 3860,
+  "job": "Nightly backup check",
+  "file": "jobs/server-sample/running/nightly-backup-check.md",
+  "status": "succeeded",
+  "started_at": "2026-12-14T15:33:38+01:00",
+  "ended_at": "2026-12-14T15:33:38+01:00",
+  "elapsed_s": 0,
+  "restarts": 0,
+  "tasks": [
+    {
+      "id": "List backups",
+      "status": "succeeded",
+      "attempts": 1,
+      "started_at": "2026-12-14T15:33:38+01:00",
+      "ended_at": "2026-12-14T15:33:38+01:00",
+      "elapsed_s": 0,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash echo backup-2026-12-13.tar.gz",
+          "status": "succeeded",
+          "started_at": "2026-12-14T15:33:38+01:00",
+          "ended_at": "2026-12-14T15:33:38+01:00",
+          "elapsed_s": 0
+        }
+      ]
+    },
+    {
+      "id": "Report",
+      "status": "succeeded",
+      "attempts": 1,
+      "started_at": "2026-12-14T15:33:38+01:00",
+      "ended_at": "2026-12-14T15:33:38+01:00",
+      "elapsed_s": 0,
+      "actions": [
+        {
+          "index": 0,
+          "action": "bash echo backup check passed",
+          "status": "succeeded",
+          "started_at": "2026-12-14T15:33:38+01:00",
+          "ended_at": "2026-12-14T15:33:38+01:00",
+          "elapsed_s": 0
+        }
+      ]
+    }
+  ],
+  "next": []
+}
