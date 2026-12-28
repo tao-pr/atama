@@ -1425,3 +1425,38 @@ fn the_limits_of_the_loop_cap_the_round() {
     let round = run_round("round-fatal", &api, &["task=x", "foo=1"], in_loop());
     assert!(matches!(round.outcome, RoundOutcome::Fatal(_)), "{round:?}");
 }
+
+#[test]
+fn the_summary_names_the_model_of_an_existing_agent_and_of_the_judge() {
+    use atama::progress::SUMMARY_FILE;
+    use atama::{Progress, parse_job};
+
+    let dir = lock_path("summary-runs").parent().unwrap().join("models");
+    let job = parse_job("# Job\n## Ask\n- actions:\n  - mock\n").unwrap();
+    let progress = Progress::start(&dir, &job, "job.md", 20).unwrap();
+    progress.pass_started(0);
+    progress.task_started(0, 1);
+    let action = progress.action(0, 0);
+    action.start();
+
+    let api = MockApi::with_streams(vec![vec![message("m1", "done"), idle("i1", "end_turn")]]);
+    api.0.borrow_mut().agent = json!({"id": "agent_9", "tools": [], "model": {"id": "claude-9"}});
+    let mut judge = profile();
+    judge.name = "local".into();
+    judge.model = "judge-1".into();
+    let mut options = JUDGED.to_vec();
+    options.extend(["agent_id=agent_9", "environment_id=env_7"]);
+    let (tools, _) = echo();
+    let output = run_with("summary-models", &api, &options, "", |run| {
+        run.with_tools(tools)
+            .judge_profile(Some(judge))
+            .progress(action)
+    });
+    assert_eq!(output.unwrap(), "done");
+    progress.stopped(15);
+    let summary = fs::read_to_string(progress.dir().unwrap().join(SUMMARY_FILE)).unwrap();
+    let summary: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(summary["models"][0]["model"], "claude-9");
+    assert_eq!(summary["judge_models"], json!(["judge-1"]));
+    let _ = fs::remove_dir_all(dir);
+}

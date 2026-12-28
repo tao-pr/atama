@@ -1125,9 +1125,14 @@ fn run_loop_sends_the_judge_requests_to_the_judge_model() {
         context_window: None,
     };
     let env = |name: &str| (name == "JUDGE_KEY").then(|| "judge-secret".to_string());
+    let dir = std::env::temp_dir().join(format!("atama-loop-judge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let job = atama::parse_job("# Job\n## A\n- actions:\n  - mock\n").unwrap();
+    let progress = atama::Progress::start(&dir, &job, "job.md", 20).unwrap();
     let mut out = Vec::new();
     let output = AgentToolLoop::new(AgentType::Autonomous)
         .judge_profile(Some(judge.clone()))
+        .progress(progress.action(0, 0))
         .debug(&mut out)
         .run_loop_with_env(
             &params(&[
@@ -1142,6 +1147,13 @@ fn run_loop_sends_the_judge_requests_to_the_judge_model() {
         )
         .unwrap();
     assert_eq!(output, "done");
+    progress.flush();
+    let state = std::fs::read_to_string(progress.dir().unwrap().join("state.json")).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    let usage = &state["tasks"][0]["actions"][0]["usage"];
+    assert_eq!(usage["model"], "model-1");
+    assert_eq!(usage["judge_models"], json!(["judge-1"]));
+    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         request_json(&agent_requests.recv().unwrap())["model"],
         "model-1"

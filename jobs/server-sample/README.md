@@ -33,6 +33,7 @@ cargo run -- jobserver list --root jobs/server-sample
 cargo run -- jobserver logs --root jobs/server-sample fetch-weather-report
 cargo run -- jobserver logs --root jobs/server-sample sync-photo-archive
 cargo run -- jobserver logs --root jobs/server-sample export-user-data
+cargo run -- jobserver summary --root jobs/server-sample sync-photo-archive --json
 ```
 
 The running jobs have the PID 1. Process 1 always exists, so `ps` shows the

@@ -212,3 +212,47 @@ fn a_pending_job_has_no_runs_and_an_unknown_job_no_summary() {
     assert!(error.to_string().contains("is not JSON"), "{error}");
     fs::remove_dir_all(root.path()).unwrap();
 }
+
+/// Adds the names of the fields in `value`, without the names of the tools.
+fn field_names(value: &Value, names: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                names.insert(name.clone());
+                if name != "by_tool" {
+                    field_names(value, names);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| field_names(item, names)),
+        _ => {}
+    }
+}
+
+#[test]
+fn the_documents_name_each_field() {
+    let root = temp_root("documents");
+    let mut status = JobStatus::new("docs");
+    status.run_ids = vec!["r1".to_string()];
+    put_job(&root, Folder::Failed, "20261228-docs", Some(&status));
+    put_run(&root, "r1", "failed", 1, "2026-12-28T09:00:00+01:00", None);
+    let json = collect(&root, "docs", now(), |_| true).unwrap().unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    field_names(&json, &mut names);
+    assert!(names.contains("by_tool") && names.contains("kind"));
+
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in [
+        "JOBSERVER.md",
+        "skills/atama-jobserver/references/summary-json.md",
+    ] {
+        let text = fs::read_to_string(project.join(file)).unwrap();
+        for name in &names {
+            assert!(
+                text.contains(&format!("`{name}`")),
+                "`{name}` is not in {file}"
+            );
+        }
+    }
+    fs::remove_dir_all(root.path()).unwrap();
+}

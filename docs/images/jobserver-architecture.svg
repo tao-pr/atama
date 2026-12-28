@@ -40,8 +40,9 @@ svg .arrowhead { fill: var(--line); }
   <text x="130" y="163" text-anchor="middle" class="small">parse, copy (.tmp + rename)</text>
 
   <rect x="30" y="300" width="200" height="56" rx="6" class="box"/>
-  <text x="130" y="324" text-anchor="middle" class="mono">list / ps / logs</text>
-  <text x="130" y="343" text-anchor="middle" class="small">read files only</text>
+  <text x="130" y="317" text-anchor="middle" class="mono">list / ps</text>
+  <text x="130" y="333" text-anchor="middle" class="mono">logs / summary</text>
+  <text x="130" y="349" text-anchor="middle" class="small">read files only</text>
 
   <rect x="30" y="390" width="200" height="44" rx="6" class="box"/>
   <text x="130" y="417" text-anchor="middle" class="mono">jobserver stop</text>
@@ -74,7 +75,7 @@ svg .arrowhead { fill: var(--line); }
 
   <rect x="320" y="310" width="260" height="66" rx="5" class="box"/>
   <text x="332" y="330" class="mono">runs/&lt;id&gt;/&lt;run id&gt;/</text>
-  <text x="332" y="348" class="small">state.json  events.jsonl</text>
+  <text x="332" y="348" class="small">state.json  events.jsonl  summary.json</text>
   <text x="332" y="365" class="small">ATAMA_STATE_DIR of the job</text>
 
   <rect x="320" y="390" width="260" height="44" rx="5" class="box"/>

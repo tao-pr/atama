@@ -10,7 +10,7 @@
 ├── done/              <yyyymmdd>-<id>.md, with its other files
 ├── failed/            the same names
 ├── cancelled/         the same names
-└── runs/<id>/         the state of each run of the job
+└── runs/<id>/<run id>/  state.json, events.jsonl, and summary.json after the end
 ```
 
 The date in a name is the end date. A second job with the same name gets
@@ -95,6 +95,10 @@ The status file `<id>.status.json` has most of these fields, and also
 ```sh
 ATAMA_STATE_DIR=<root>/runs/<id> atama status --tree
 ```
+
+For the totals of a job, use `atama jobserver summary <id> --json` (see
+[summary-json.md](summary-json.md)). `summary.json` in a run directory has only
+that run.
 
 ## Recovery
 

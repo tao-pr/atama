@@ -1,6 +1,6 @@
 ---
 name: atama-jobserver
-description: Run, schedule and manage Atama jobs with `atama jobserver`, a persistent job queue. Use it to start or stop the job server, submit a job for now or a later time, list the queue, see what a running job does, read or follow a job log, wait for a job, cancel a job, retry or rerun a failed job, change a trigger time, or find out why a job failed or did not start. Use it when the user mentions the atama job server, job queue, scheduled or background Atama jobs, or files in ~/.atama/jobserver.
+description: Run, schedule and manage Atama jobs with `atama jobserver`, a persistent job queue. Use it to start or stop the job server, submit a job for now or a later time, list the queue, see what a running job does, read or follow a job log, get the summary of a job (duration, CPU time, tokens, cost, models, tool calls, failures), wait for a job, cancel a job, retry or rerun a failed job, change a trigger time, or find out why a job failed or did not start. Use it when the user mentions the atama job server, job queue, scheduled or background Atama jobs, or files in ~/.atama/jobserver.
 ---
 
 # Atama job server
@@ -20,8 +20,10 @@ Read these files when you need them:
 
 - [references/job-file.md](references/job-file.md): write a small job file.
 - [references/root-files.md](references/root-files.md): the schedule file,
-  `jobserver.conf`, the status file, JSON fields, recovery, and changes by
-  hand.
+  `jobserver.conf`, the status file, the JSON of `list` and `ps`, recovery,
+  and changes by hand.
+- [references/summary-json.md](references/summary-json.md): each field of
+  `summary --json`.
 
 ## Rules
 
@@ -59,6 +61,7 @@ atama run report.md --dry-run                      # is the job file valid?
 id=$(atama jobserver submit report.md --at now)    # put it into the queue
 atama jobserver ps "$id"                           # what does it do now?
 atama jobserver logs "$id" --tail 50               # read its log
+atama jobserver summary "$id" --json               # what did it use?
 ```
 
 ## Start the server
@@ -183,6 +186,32 @@ with `atama jobserver:`. All attempts and restarts of a job are in one log.
 If more than one job has the ID, `logs` takes the running one, then the
 pending one, then the newest that ended.
 
+## Get the summary of a job
+
+```sh
+atama jobserver summary <id>         # tables for a person
+atama jobserver summary <id> --json  # all details for a script
+```
+
+`summary` adds up all runs of a job, with each retry and each restart: the
+time, the CPU time, the tokens, the cost, the models, the tool calls and the
+failures. It also works for a running job, and without a server. If more than
+one job has the ID, it takes the same job as `logs`.
+
+```sh
+s=$(atama jobserver summary <id> --json)
+jq '{state, wall_s, tokens, cost_usd}' <<<"$s"
+jq '.models' <<<"$s"
+jq '.tool_calls.by_tool' <<<"$s"
+jq -r '.failures[] | "\(.time) \(.task) \(.kind): \(.error)"' <<<"$s"
+# The time, the tokens and the tool calls of each task
+jq -r '.runs[].tasks[] | "\(.id): \(.elapsed_s)s \(.tokens) \(.tool_calls.calls)"' <<<"$s"
+```
+
+The exit status is 0 if the job exists, also for a failed job, and 2 if no job
+has the ID. Read `state` for the result. A job in `done/` can have `failures`,
+for example from an attempt before a retry.
+
 ## Wait for a job
 
 `logs -f` waits until the job ends. The exit status is the result: 0 for
@@ -253,11 +282,13 @@ again, from its first task. A job that cannot start, for example because its
 
 To find the reason, do these steps:
 
-1. Run `atama jobserver logs <id> --tail 80`. A failed task and its error
-   are near the end.
-2. If the log has only a line of the server, read the event in
+1. Run `atama jobserver summary <id> --json | jq .failures`. It has the task,
+   the action and the error of each failure.
+2. If this is not enough, run `atama jobserver logs <id> --tail 80`. A failed
+   task and its error are near the end.
+3. If the log has only a line of the server, read the event in
    `jobserver.log` in the root.
-3. Correct the cause: the job file, `workdir`, or the environment of the
+4. Correct the cause: the job file, `workdir`, or the environment of the
    server.
 
 To run an ended job again, submit its file from the ended folder. First read

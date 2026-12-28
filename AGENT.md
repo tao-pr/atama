@@ -31,6 +31,8 @@ The default executable is `src/main.rs`, and the default library is
 - `ACTIONS.md` describes each action, its options, and the loop and budget blocks.
 - `TOOLS.md` lists each local tool and each native tool of Claude. Update it when you add or change a tool.
 - `JOBSERVER.md` describes the job server. `README.md` has only a short part and the list of commands.
+- `JOBSERVER.md` and `skills/atama-jobserver/references/summary-json.md` list each field of `summary --json`. A test in `tests/jobserver_summary.rs` fails if a field is not in both.
+- `skills/atama-jobserver/` is the skill for agents that use the job server. Update it when you change a `jobserver` command.
 - `MODEL_PROFILE.md` describes each setting of a model profile. Update it when you add or change a setting.
 
 ## Functionalities
