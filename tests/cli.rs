@@ -1009,13 +1009,15 @@ fn a_long_loop_runs_rounds_and_reports_them() {
         )
         .leak(),
         completion(r#"{"role":"assistant","content":"Done."}"#).leak(),
+        // The judge of the loop.
+        r#"{"choices":[{"message":{"role":"assistant","content":"{\"pass\":true,\"reason\":\"ok\"}"}}],"usage":{"total_tokens":7}}"#,
     ];
     let (url, server) = serve(replies);
     let (dir, job) = job_in_temp_dir(
         "long-loop",
         &format!(
             "```config\nlocal: model=qwen, base_url={url}\n```\n\
-             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\n```\n\
+             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\nsuccess: The file exists.\njudge_model: local\n```\n\
              # Loop job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
              - loop=night\n    - task=Make done.txt.\n"
         ),
@@ -1044,6 +1046,18 @@ fn a_long_loop_runs_rounds_and_reports_them() {
     assert_eq!(agent["round"], 2, "state was: {state}");
     assert_eq!(agent["max_rounds"], 10);
     let run_dir = dir.join("runs").join(state["run_id"].as_str().unwrap());
+    let summary = fs::read_to_string(run_dir.join("summary.json")).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    let model = &summary["models"][0];
+    assert_eq!(model["model"], "qwen");
+    assert_eq!(model["profile"], "local");
+    assert_eq!(model["agent_runs"], 2);
+    // The tokens of both rounds and of the judge.
+    assert_eq!(summary["tokens"], agent["loop_tokens"]);
+    assert_eq!(summary["judge_models"], serde_json::json!(["qwen"]));
+    assert_eq!(summary["tool_calls"]["by_tool"]["bash"]["calls"], 1);
+    assert_eq!(summary["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["failures"][0]["kind"], "round");
     let handoff = fs::read_to_string(run_dir.join("handoff-1-1-1.md")).unwrap();
     assert!(
         handoff.contains("The final reply of the round:\nI looked at it."),
@@ -1929,11 +1943,36 @@ fn jobserver_ps_and_logs_show_a_running_job() {
     let (code, _, _) = jobserver(&["logs", "slow-job", "--follow"]);
     assert_eq!(code, Some(0));
 
+    let (code, stdout, _) = jobserver(&["summary", "slow-job", "--json"]);
+    assert_eq!(code, Some(0));
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["state"], "done");
+    assert_eq!(json["exit_code"], 0);
+    let run = &json["runs"][0];
+    assert_eq!(run["status"], "succeeded");
+    assert!(run["cpu"]["total_s"].as_f64().unwrap() > 0.0, "{stdout}");
+    assert_eq!(
+        run["tasks"][0]["attempts"][0]["actions"][1]["status"],
+        "succeeded"
+    );
+    // The run wrote the same summary at its end.
+    let file = root_dir
+        .join("runs/slow-job")
+        .join(run["run_id"].as_str().unwrap())
+        .join("summary.json");
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(written["tasks"], run["tasks"]);
+    let (code, stdout, _) = jobserver(&["summary", "slow-job"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("slow-job  done  wall "), "{stdout}");
+
     for args in [
         &["logs", "nope"][..],
         &["logs", "nope", "--all"],
         &["logs", "nope", "--follow"],
         &["ps", "nope"],
+        &["summary", "nope", "--json"],
     ] {
         let (code, _, stderr) = jobserver(args);
         assert_eq!(code, Some(2), "{args:?}");
@@ -1972,6 +2011,7 @@ fn jobserver_ps_and_logs_fail_on_a_root_that_does_not_read() {
         &["logs", "x"],
         &["logs", "x", "--all"],
         &["logs", "x", "--follow"],
+        &["summary", "x"],
     ] {
         let mut all = vec!["--root", root.as_str()];
         all.extend_from_slice(args);

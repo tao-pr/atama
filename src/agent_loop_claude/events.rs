@@ -25,7 +25,12 @@ pub enum SessionEvent {
         permission: Permission,
     },
     /// `agent.tool_result`: the result of a native tool.
-    AgentToolResult { id: String, is_error: bool },
+    AgentToolResult {
+        id: String,
+        /// The `id` of the `agent.tool_use` event, if the event has it.
+        tool_use_id: Option<String>,
+        is_error: bool,
+    },
     /// `agent.custom_tool_use`: the agent calls a custom tool. Atama runs
     /// it, and answers with a `user.custom_tool_result` event with this
     /// `id`.
@@ -178,6 +183,7 @@ pub fn parse_event(event: &Value) -> Result<SessionEvent, String> {
         },
         "agent.tool_result" => SessionEvent::AgentToolResult {
             id,
+            tool_use_id: event["tool_use_id"].as_str().map(str::to_string),
             is_error: event["is_error"].as_bool().unwrap_or(false),
         },
         "agent.custom_tool_use" => SessionEvent::CustomToolUse {

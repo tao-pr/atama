@@ -240,3 +240,45 @@ fn a_context_stop_and_a_handoff_are_events_with_the_context() {
         remove_dir(&dir);
     }
 }
+
+#[test]
+fn the_usage_counts_failed_and_denied_calls_and_the_tokens_of_the_judge() {
+    use atama::agent_loop_openai_compat::agent_options::ToolGuard;
+
+    let verdict =
+        |pass: bool| text(&serde_json::json!({"pass": pass, "reason": "because"}).to_string());
+    let (dir, progress, action) = running_action("usage");
+    let script = vec![
+        call("edit"),
+        verdict(true),
+        call("missing"),
+        verdict(true),
+        call("edit"),
+        verdict(false),
+        text("done"),
+        // The success judge answers after the last step.
+        verdict(true),
+    ];
+    AgentToolLoop::new(AgentType::Autonomous)
+        .success(Some("It works.".into()))
+        .guardrails(Some("Be careful.".into()))
+        .guard(ToolGuard::Judge)
+        .with_tools(vec![Box::new(Edit)])
+        .progress(action)
+        .run_with(&mut Scripted(script.into()), "fix it", "")
+        .unwrap();
+    progress.flush();
+    let path = progress.dir().unwrap().join(STATE_FILE);
+    let state: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let usage = &state["tasks"][0]["actions"][0]["usage"];
+    assert_eq!(usage["tokens"], 80);
+    assert_eq!(usage["agent_runs"], 1);
+    assert_eq!(
+        usage["tools"],
+        serde_json::json!({
+            "edit": {"calls": 2, "failed": 0, "denied": 1},
+            "missing": {"calls": 1, "failed": 1, "denied": 0},
+        })
+    );
+    remove_dir(&dir);
+}

@@ -20,10 +20,16 @@
 //! [`WRITE_INTERVAL`], and the agent never waits for the disk. A report of
 //! a named agent event, such as a compaction, writes at once.
 //!
+//! At the end of the job, Atama also writes [`SUMMARY_FILE`], the totals of
+//! the run (see [`crate::run_summary`]). A retry or a restart clears the
+//! actions of a task in the state, so an `attempt_record` event keeps them
+//! for the summary.
+//!
 //! [`read_state`] reads the state for `atama status`. It marks a run whose
 //! process no longer exists as `stale`, and it computes the elapsed time of
 //! each running item again.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -37,6 +43,7 @@ use serde_json::{Value, json};
 
 use crate::executor::{JobOutcome, JobReport, TaskStatus};
 use crate::job::Job;
+use crate::run_summary;
 
 /// The environment variable that moves the state directory.
 pub const STATE_DIR_VAR: &str = "ATAMA_STATE_DIR";
@@ -59,6 +66,13 @@ pub const STATE_FILE: &str = "state.json";
 
 /// The file with one JSON line for each change of a run.
 pub const EVENTS_FILE: &str = "events.jsonl";
+
+/// The file with the summary of an ended run.
+pub const SUMMARY_FILE: &str = "summary.json";
+
+/// The event that keeps the actions of an attempt before a retry or a
+/// restart clears them.
+pub const ATTEMPT_EVENT: &str = "attempt_record";
 
 /// The version of the format of [`STATE_FILE`]. A change that removes or
 /// renames a field increases it.
@@ -244,6 +258,61 @@ impl AgentState {
     }
 }
 
+/// The calls of one tool.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolCount {
+    /// All calls, also the failed and the denied ones.
+    pub calls: u64,
+    /// The calls whose tool returned an error.
+    pub failed: u64,
+    /// The calls that the guard or the approver did not allow.
+    pub denied: u64,
+}
+
+/// What the agent of an action used in one attempt. An [`AgentState`]
+/// starts again at each round of a long loop and each item of a `foreach`,
+/// but these totals go on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentUsage {
+    /// The model ID of the profile.
+    pub model: Option<String>,
+    /// The model IDs of `judge_model=` or `judge_model:`.
+    pub judge_models: BTreeSet<String>,
+    /// The runs of the agent: 1, or one for each round or item.
+    pub agent_runs: u64,
+    /// The tokens of all requests, those of the judges included.
+    pub tokens: u64,
+    /// The cost in cents, if the server sends it.
+    pub cost_cents: Option<u64>,
+    /// The calls of each tool, by its name.
+    pub tools: BTreeMap<String, ToolCount>,
+}
+
+impl AgentUsage {
+    fn to_json(&self) -> Value {
+        let tools: serde_json::Map<String, Value> = self
+            .tools
+            .iter()
+            .map(|(name, count)| {
+                let count = json!({
+                    "calls": count.calls,
+                    "failed": count.failed,
+                    "denied": count.denied,
+                });
+                (name.clone(), count)
+            })
+            .collect();
+        json!({
+            "model": self.model,
+            "judge_models": self.judge_models,
+            "agent_runs": self.agent_runs,
+            "tokens": self.tokens,
+            "cost_cents": self.cost_cents,
+            "tools": tools,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct ActionState {
     action: String,
@@ -252,6 +321,22 @@ struct ActionState {
     ended: Option<DateTime<FixedOffset>>,
     error: Option<String>,
     agent: Option<AgentState>,
+    usage: Option<AgentUsage>,
+}
+
+impl ActionState {
+    /// Applies `change` to the agent state, and adds the new tokens to the
+    /// usage.
+    fn change_agent(&mut self, change: impl FnOnce(&mut AgentState)) {
+        let agent = self.agent.get_or_insert_with(AgentState::default);
+        let before = agent.tokens;
+        change(agent);
+        // Fewer tokens than before: a new run of the agent started at 0.
+        let added = agent.tokens.checked_sub(before).unwrap_or(agent.tokens);
+        if added > 0 {
+            self.usage.get_or_insert_with(AgentUsage::default).tokens += added;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -260,6 +345,8 @@ struct TaskState {
     status: Status,
     attempts: u32,
     started: Option<DateTime<FixedOffset>>,
+    /// The start of the current attempt. `started` is that of the first.
+    attempt_started: Option<DateTime<FixedOffset>>,
     ended: Option<DateTime<FixedOffset>>,
     actions: Vec<ActionState>,
 }
@@ -339,6 +426,7 @@ impl Progress {
                 status: Status::Pending,
                 attempts: 0,
                 started: None,
+                attempt_started: None,
                 ended: None,
                 actions: task
                     .actions
@@ -350,6 +438,7 @@ impl Progress {
                         ended: None,
                         error: None,
                         agent: None,
+                        usage: None,
                     })
                     .collect(),
             })
@@ -427,6 +516,10 @@ impl Progress {
     /// A pass over the tasks starts. Each task becomes pending again.
     /// `restarts` is the number of restarts before this pass.
     pub fn pass_started(&self, restarts: u32) {
+        if let Some(inner) = &self.inner {
+            let count = inner.lock().tasks.len();
+            (0..count).for_each(|index| self.record_attempt(index));
+        }
         self.update(
             json!({"event": "pass_started", "restarts": restarts}),
             |state| {
@@ -435,6 +528,7 @@ impl Progress {
                     task.status = Status::Pending;
                     task.attempts = 0;
                     task.started = None;
+                    task.attempt_started = None;
                     task.ended = None;
                     reset_actions(task);
                 }
@@ -445,6 +539,7 @@ impl Progress {
     /// Attempt `attempt` (from 1) of the task at `index` starts. Its actions
     /// become pending again.
     pub fn task_started(&self, index: usize, attempt: u32) {
+        self.record_attempt(index);
         let now = self.now();
         self.update(
             json!({"event": "task_started", "task": self.task_id(index), "attempt": attempt}),
@@ -453,10 +548,40 @@ impl Progress {
                 task.status = Status::Running;
                 task.attempts = attempt;
                 task.started.get_or_insert(now);
+                task.attempt_started = Some(now);
                 task.ended = None;
                 reset_actions(task);
             },
         );
+    }
+
+    /// Appends the current attempt of the task at `index` to the events, if
+    /// it started, because a new attempt is about to clear it. A task that
+    /// still says `running` is before a retry, so its attempt failed.
+    fn record_attempt(&self, index: usize) {
+        let Some(inner) = &self.inner else {
+            return;
+        };
+        let event = {
+            let state = inner.lock();
+            let task = &state.tasks[index];
+            if task.attempt_started.is_none() {
+                return;
+            }
+            let now = (inner.clock)();
+            let mut record = task_json(task, now);
+            if task.status == Status::Running {
+                record["status"] = json!(Status::Failed.as_str());
+                record["ended_at"] = json!(timestamp(now));
+            }
+            json!({
+                "event": ATTEMPT_EVENT,
+                "task": task.id,
+                "restarts": state.restarts,
+                "record": record,
+            })
+        };
+        self.update(event, |_| {});
     }
 
     /// The task at `index` ended with `status`, after `attempts` attempts.
@@ -556,6 +681,7 @@ impl Progress {
         if let Some(error) = &error {
             event["error"] = json!(error);
         }
+        let mut summary = None;
         self.update(event, |state| {
             state.status = status;
             state.ended = Some(now);
@@ -569,7 +695,12 @@ impl Progress {
                     end_item(&mut action.status, &mut action.ended, now);
                 }
             }
+            summary = Some(state_json(state, now));
         });
+        // `summary` is `None` if the job already ended.
+        if let (Some(inner), Some(state)) = (&self.inner, summary) {
+            inner.warn_on(run_summary::write(&inner.dir, &state));
+        }
     }
 
     fn now(&self) -> DateTime<FixedOffset> {
@@ -614,9 +745,9 @@ impl Progress {
         inner.warn_on(result);
     }
 
-    /// Applies `change` to the agent state of an action, and wakes the
-    /// writer thread. After the job ended, it changes nothing.
-    fn agent_update(&self, task: usize, action: usize, change: impl FnOnce(&mut AgentState)) {
+    /// Applies `change` to an action, and wakes the writer thread. After
+    /// the job ended, it changes nothing.
+    fn action_update(&self, task: usize, action: usize, change: impl FnOnce(&mut ActionState)) {
         let Some(inner) = &self.inner else {
             return;
         };
@@ -624,11 +755,7 @@ impl Progress {
         if state.ended.is_some() {
             return;
         }
-        change(
-            state.tasks[task].actions[action]
-                .agent
-                .get_or_insert_with(AgentState::default),
-        );
+        change(&mut state.tasks[task].actions[action]);
         drop(state);
         *lock_flag(&inner.dirty) = true;
         inner.wake.notify_one();
@@ -670,7 +797,47 @@ impl ActionProgress {
     /// Applies `change` to the agent state of the action. The writer
     /// thread writes it within [`WRITE_INTERVAL`].
     pub fn agent(&self, change: impl FnOnce(&mut AgentState)) {
-        self.progress.agent_update(self.task, self.action, change);
+        self.progress
+            .action_update(self.task, self.action, |state| state.change_agent(change));
+    }
+
+    /// Applies `change` to the usage of the action. The tokens of
+    /// [`AgentState::tokens`] count without it.
+    pub fn usage(&self, change: impl FnOnce(&mut AgentUsage)) {
+        self.progress
+            .action_update(self.task, self.action, |state| {
+                change(state.usage.get_or_insert_with(AgentUsage::default));
+            });
+    }
+
+    /// A run of an agent with the model ID `model` starts, with 0 tokens.
+    pub fn agent_run_started(&self, model: Option<&str>) {
+        self.agent(|agent| agent.tokens = 0);
+        self.usage(|usage| {
+            usage.agent_runs += 1;
+            if let Some(model) = model {
+                usage.model = Some(model.to_string());
+            }
+        });
+    }
+
+    /// The agent calls the tool `name`.
+    pub fn tool_called(&self, name: &str) {
+        self.agent(|agent| {
+            agent.tool_calls += 1;
+            agent.last_tool = Some(name.to_string());
+        });
+        self.usage(|usage| usage.tools.entry(name.to_string()).or_default().calls += 1);
+    }
+
+    /// A call of the tool `name` failed.
+    pub fn tool_failed(&self, name: &str) {
+        self.usage(|usage| usage.tools.entry(name.to_string()).or_default().failed += 1);
+    }
+
+    /// The guard or the approver did not allow a call of the tool `name`.
+    pub fn tool_denied(&self, name: &str) {
+        self.usage(|usage| usage.tools.entry(name.to_string()).or_default().denied += 1);
     }
 
     /// Writes `text`, the handoff of round `round` of a long loop, to
@@ -701,11 +868,7 @@ impl ActionProgress {
             line.append(&mut fields);
         }
         self.progress.update(line, |state| {
-            change(
-                state.tasks[task].actions[action]
-                    .agent
-                    .get_or_insert_with(AgentState::default),
-            );
+            state.tasks[task].actions[action].change_agent(change);
         });
     }
 }
@@ -790,6 +953,7 @@ fn reset_actions(task: &mut TaskState) {
         action.ended = None;
         action.error = None;
         action.agent = None;
+        action.usage = None;
     }
 }
 
@@ -851,44 +1015,51 @@ fn optional_time(time: Option<DateTime<FixedOffset>>) -> Value {
     time.map_or(Value::Null, |time| json!(timestamp(time)))
 }
 
+/// The JSON object of `task` at `now`.
+fn task_json(task: &TaskState, now: DateTime<FixedOffset>) -> Value {
+    let actions: Vec<Value> = task
+        .actions
+        .iter()
+        .enumerate()
+        .map(|(index, action)| {
+            let mut json = json!({
+                "index": index,
+                "action": action.action,
+                "status": action.status.as_str(),
+                "started_at": optional_time(action.started),
+                "ended_at": optional_time(action.ended),
+                "elapsed_s": elapsed(action.started, action.ended, now),
+            });
+            if let Some(error) = &action.error {
+                json["error"] = json!(error);
+            }
+            if let Some(agent) = &action.agent {
+                json["agent"] = agent.to_json();
+            }
+            if let Some(usage) = &action.usage {
+                json["usage"] = usage.to_json();
+            }
+            json
+        })
+        .collect();
+    json!({
+        "id": task.id,
+        "status": task.status.as_str(),
+        "attempts": task.attempts,
+        "started_at": optional_time(task.started),
+        "attempt_started_at": optional_time(task.attempt_started),
+        "ended_at": optional_time(task.ended),
+        "elapsed_s": elapsed(task.started, task.ended, now),
+        "actions": actions,
+    })
+}
+
 /// The JSON document of `state` at `now`.
 fn state_json(state: &State, now: DateTime<FixedOffset>) -> Value {
     let tasks: Vec<Value> = state
         .tasks
         .iter()
-        .map(|task| {
-            let actions: Vec<Value> = task
-                .actions
-                .iter()
-                .enumerate()
-                .map(|(index, action)| {
-                    let mut json = json!({
-                        "index": index,
-                        "action": action.action,
-                        "status": action.status.as_str(),
-                        "started_at": optional_time(action.started),
-                        "ended_at": optional_time(action.ended),
-                        "elapsed_s": elapsed(action.started, action.ended, now),
-                    });
-                    if let Some(error) = &action.error {
-                        json["error"] = json!(error);
-                    }
-                    if let Some(agent) = &action.agent {
-                        json["agent"] = agent.to_json();
-                    }
-                    json
-                })
-                .collect();
-            json!({
-                "id": task.id,
-                "status": task.status.as_str(),
-                "attempts": task.attempts,
-                "started_at": optional_time(task.started),
-                "ended_at": optional_time(task.ended),
-                "elapsed_s": elapsed(task.started, task.ended, now),
-                "actions": actions,
-            })
-        })
+        .map(|task| task_json(task, now))
         .collect();
     json!({
         "schema": SCHEMA_VERSION,
@@ -901,9 +1072,40 @@ fn state_json(state: &State, now: DateTime<FixedOffset>) -> Value {
         "ended_at": optional_time(state.ended),
         "elapsed_s": elapsed(Some(state.started), state.ended, now),
         "restarts": state.restarts,
+        "cpu": cpu_json(),
         "tasks": tasks,
         "next": state.next,
     })
+}
+
+/// The CPU time in seconds of this process and of its child processes that
+/// ended, or `null` on a system without `getrusage`. A child that still
+/// runs does not count yet.
+fn cpu_json() -> Value {
+    #[cfg(unix)]
+    {
+        let (mut user, mut system) = (0.0, 0.0);
+        for who in [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN] {
+            // SAFETY: `rusage` has only numbers, so zeros are valid, and
+            // `getrusage` only writes to it.
+            let usage = unsafe {
+                let mut usage: libc::rusage = std::mem::zeroed();
+                if libc::getrusage(who, &mut usage) != 0 {
+                    return Value::Null;
+                }
+                usage
+            };
+            let seconds = |time: libc::timeval| time.tv_sec as f64 + time.tv_usec as f64 / 1e6;
+            user += seconds(usage.ru_utime);
+            system += seconds(usage.ru_stime);
+        }
+        json!({
+            "user_s": run_summary::round_seconds(user),
+            "system_s": run_summary::round_seconds(system),
+        })
+    }
+    #[cfg(not(unix))]
+    Value::Null
 }
 
 /// Whether the process `pid` exists. On a system without signals, it is

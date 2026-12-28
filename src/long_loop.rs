@@ -329,6 +329,9 @@ impl<'a> LongLoop<'a> {
                 deadline,
             );
             tokens += check.tokens;
+            if check.tokens > 0 {
+                self.progress.usage(|usage| usage.tokens += check.tokens);
+            }
             if check.failure.is_none() {
                 write_debug(&mut debug, &format!("=== {name}: the checks passed ==="));
                 self.progress.agent_event(

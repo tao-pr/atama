@@ -16,7 +16,7 @@ write the files of the root.
 - `atama jobserver start` runs the server. It holds a lock on `jobserver.lock`, so only one server runs for a root.
 - Each job runs as a normal `atama run` process, in its own session. Its output goes to `<id>.log` next to the job file.
 - The state of each job run goes to `runs/<id>/`, so `ps` can show it.
-- `list`, `ps` and `logs` only read files, so they also work when no server runs.
+- `list`, `ps`, `logs` and `summary` only read files, so they also work when no server runs.
 
 ### Try the sample root
 
@@ -265,8 +265,66 @@ job is in an ended folder. A requeued job goes back to `pending/` with its log,
 so `--follow` waits for its second start and prints both attempts. The exit
 status is 0 for a job that ends in `done/`, and 1 for another job.
 
-For `ps <id>` and `logs`, the exit status is 2 if no job has the ID. `tail -f` on
+For `ps <id>`, `logs` and `summary`, the exit status is 2 if no job has the ID. `tail -f` on
 a log also works, but `tail -F` stops when the server moves the log.
+
+## Summary of a job
+
+`summary` adds up all runs of one job, with each retry and each restart. It works
+for an ended job and for a running job:
+
+```sh
+# Print the totals, the tasks, the models, the tools and the failures
+atama jobserver summary build-docs
+
+# Print the full summary as JSON
+atama jobserver summary build-docs --json
+
+# Print only the calls of each tool (needs jq)
+atama jobserver summary build-docs --json | jq .tool_calls.by_tool
+```
+
+The JSON has these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `state`, `exit_code`, `attempt`, `starts` | The job, its folder, and the values of its status file. |
+| `trigger_at`, `started_at`, `ended_at` | The times of the status file. |
+| `wall_s` | The seconds of all runs together. The time in the queue does not count. |
+| `cpu` | `user_s`, `system_s` and `total_s`, the CPU time of Atama and its commands on this machine. |
+| `tokens`, `cost_usd` | All tokens, and the cost if the server sends it. Only a `claude-agent` action has a cost. |
+| `models` | The runs and the tokens of each model ID and profile. |
+| `judge_models` | The model IDs of `judge_model`. |
+| `tool_calls` | `calls`, `failed` and `denied`, for all tools and for each tool in `by_tool`. |
+| `failures` | Each failure, with its time, run, task, attempt, action and error. |
+| `missing_runs` | The runs of the job whose state does not exist or does not read. |
+| `runs` | The summary of each run. |
+
+Each run has the same totals, and `tasks`. Each task has its totals and its
+`attempts`, and each attempt has its `actions`. Each action has its duration, its
+error, its tokens and its tool calls.
+
+The `kind` of a failure is one of these values:
+
+- `action`: an action failed.
+- `task`: a task failed without a failed action. The log has the reason.
+- `check`: a final check of an agent failed. The agent can continue after it.
+- `round`: a round of a long loop did not pass its checks.
+- `run`: the process of a run ended without a result.
+
+A value can be incomplete in these cases:
+
+- The CPU time of a command counts when the command ends. A background process that Atama does not wait for does not count.
+- The CPU time does not include a model server or the cloud container of a Claude agent. Atama does not measure the GPU.
+- The tokens of a judge count for the model of the agent.
+- If a model server sends no token count, its tokens count as 0.
+- A run of an older Atama has no CPU time and no model ID. Its tool calls have the name `unknown`, and only its last attempts count.
+
+The exit status is 0 if the job exists, also for a failed job. Read `state` to
+get the result.
+
+Each run also writes its own summary to `summary.json` in its run directory when
+it ends. After a `kill -9`, this file does not exist, but `summary` still works.
 
 ## Settings
 

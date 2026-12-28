@@ -199,6 +199,8 @@ pub struct AgentToolLoop<'a> {
     /// headers and the errors of the loop name it (see
     /// [`AgentToolLoop::label`]).
     profile: Option<String>,
+    /// The model ID of the profile, for the summary of the run.
+    model: Option<String>,
     /// Gets the progress of the run, for `atama status`.
     progress: ActionProgress,
     /// The limits of a long loop on the run (see
@@ -252,6 +254,7 @@ impl<'a> AgentToolLoop<'a> {
             judge_client: None,
             debug: None,
             profile: None,
+            model: None,
             progress: ActionProgress::disabled(),
             limits: RoundLimits::default(),
             used_tokens: 0,
@@ -584,6 +587,7 @@ impl<'a> AgentToolLoop<'a> {
         };
         let config = AgentConfig::from_params(self.agent, &params, profile, env)?;
         self.profile = Some(config.profile.clone());
+        self.model = Some(config.model.clone());
         if let Some(options) = &config.autonomous {
             if let Some(name) = &options.budget_name
                 && self.budget_block.is_none()
@@ -621,6 +625,10 @@ impl<'a> AgentToolLoop<'a> {
                 openai::OpenAiClient::new(&judge.base_url, &judge.model, api_key)
                     .with_thinking(judge.thinking),
             ));
+            let model = judge.model.clone();
+            self.progress.usage(|usage| {
+                usage.judge_models.insert(model);
+            });
         }
         self.autonomy = config.approval.autonomy;
         self.on_ask = config.approval.on_ask;
@@ -726,6 +734,11 @@ impl<'a> AgentToolLoop<'a> {
             self.summarize_failed_run(client, &mut state);
         }
         self.used_tokens = state.budget.tokens();
+        if self.used_tokens > 0 {
+            // The last judge or summary request came after the last step.
+            let tokens = self.used_tokens;
+            self.progress.agent(|agent| agent.tokens = tokens);
+        }
         result
     }
 
@@ -803,6 +816,7 @@ impl<'a> AgentToolLoop<'a> {
             messages, budget, ..
         } = state;
         let deadline_time = budget.deadline_time();
+        self.progress.agent_run_started(self.model.as_deref());
         self.progress.agent(|agent| {
             agent.agent = self.agent.to_string();
             agent.profile = self.profile.clone();
@@ -1073,10 +1087,7 @@ impl<'a> AgentToolLoop<'a> {
                 if let Err(reason) = budget.check_time((self.clock)()) {
                     return Err(self.stop_error(&reason, &checks, last_failure));
                 }
-                self.progress.agent(|agent| {
-                    agent.tool_calls += 1;
-                    agent.last_tool = Some(call.name.clone());
-                });
+                self.progress.tool_called(&call.name);
                 if let Some(guardrails) = &guarded {
                     let mut judge = Judge::new(match judge_client.as_deref_mut() {
                         Some(judge_client) => judge_client,
@@ -1089,6 +1100,7 @@ impl<'a> AgentToolLoop<'a> {
                             .map_err(|reason| reason.message(&self.label()))?;
                     }
                     if let Some(reason) = blocked {
+                        self.progress.tool_denied(&call.name);
                         self.write_debug(format!(
                             "=== {} {at}: tool call {} of {count}: {} (id {}) blocked by the \
                              guard ===\narguments:\n{}\nreason: {reason}",
@@ -1132,6 +1144,7 @@ impl<'a> AgentToolLoop<'a> {
                     None
                 };
                 if let Some(reason) = denied {
+                    self.progress.tool_denied(&call.name);
                     self.write_debug(format!(
                         "=== {} {at}: tool call {} of {count}: {} (id {}) denied ===\narguments:\n{}\nreason: {reason}",
                         self.label(),
@@ -1147,6 +1160,9 @@ impl<'a> AgentToolLoop<'a> {
                     continue;
                 }
                 let result = self.call_tool(&call);
+                if result.is_err() {
+                    self.progress.tool_failed(&call.name);
+                }
                 if self.debug.is_some() {
                     let outcome = match &result {
                         Ok(content) => format!("ok, {} characters", content.chars().count()),

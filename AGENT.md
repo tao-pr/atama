@@ -791,6 +791,17 @@ All of it is under one lock, because the signal watcher thread calls
 After the job ended, a report changes nothing. A failed write prints one
 warning, and the job goes on.
 
+### Summary of a run
+
+`src/run_summary.rs` makes the summary of a run (`summarize`) from its state and
+its events. `Progress::end` writes it to `summary.json` with `run_summary::write`.
+
+- `AgentUsage` (`ActionState::usage`) has the model ID, the tokens, the cost and the calls of each tool. It goes on over the rounds of a loop and the items of a `foreach`, but `AgentState` starts again.
+- `ActionState::change_agent` adds each increase of `AgentState::tokens` to the usage. An agent calls `ActionProgress::agent_run_started` first, which sets the tokens to 0.
+- `tool_called`, `tool_failed` and `tool_denied` of `ActionProgress` count the calls.
+- `Progress::record_attempt` writes an `attempt_record` event before a retry or a restart clears the actions of a task. So the summary has all attempts, and `state.json` stays small.
+- `Totals` adds up the actions. `cpu_json` reads the CPU time with `getrusage`.
+
 ### Reading the state
 
 `progress::read_state` reads the state for `atama status`:
@@ -813,6 +824,7 @@ or failed action.
 
 - `tests/progress.rs` tests the module and the reports of the executor, with a fake clock (`Progress::start_with`).
 - `tests/agent_progress.rs` tests the reports of the OpenAI compatible loop, and `tests/claude_agent.rs` those of `ClaudeAgentRun`.
+- `tests/run_summary.rs` tests the summary of a run.
 - `tests/status_tree.rs` tests the tree, and `tests/cli.rs` the subcommands.
 
 Each test that runs `atama` sets `ATAMA_STATE_DIR` to a temporary directory, so
@@ -991,6 +1003,9 @@ writes the job file with `write_new`, and writes the schedule file last.
 - `current_run` reads the newest run in `runs/<id>/` with `progress::read_state`, and skips a run that started before `started_at` of the status file.
 - `current` gives the running task and its running action. An agent action shows its profile and the first of its round, step, iteration and turn.
 
+`summary.rs` has `collect` and `render` for `summary`. It adds up the runs of
+`run_ids`, and for a running job also the runs of its PID (`current_runs`).
+
 `logs.rs` has `find`, `print`, `list`, `tail` and `follow` for `logs`. `find`
 looks in `running/`, then `pending/`, then the ended folders, the newest first.
 
@@ -1012,11 +1027,11 @@ looks in `running/`, then `pending/`, then the ended folders, the newest first.
 ### Subcommands
 
 `main` has `Command::Jobserver` with `JobserverCommand::Start`, `Stop`,
-`Submit`, `List`, `Ps`, `Logs` and `Cancel`. `start` makes the root absolute
+`Submit`, `List`, `Ps`, `Logs`, `Summary` and `Cancel`. `start` makes the root absolute
 first, because a job runs in its `workdir` and must find its job file and its
 state directory.
 
-`ps <id>` and `logs <id>` exit with 2 if no job has the ID. `ps <id>` gives 1
+`ps <id>`, `logs <id>` and `summary <id>` exit with 2 if no job has the ID. `ps <id>` gives 1
 for a job that does not run. `logs --follow` gives 0 for a job that ends in
 `done/`, else 1.
 
@@ -1034,7 +1049,7 @@ The builder methods `clock`, `echo`, `JobServer::signaler` and
 - `tests/jobserver_recover.rs` tests the recovery, `tests/jobserver_failed.rs` tests `on_failed_job`, and `tests/jobserver_cancel.rs` tests the cancel.
 - `tests/jobserver_logs.rs` runs `follow` with a fake sleep that moves the job.
 - `tests/jobserver_clean.rs` makes directories read-only to test the errors, and skips that test as the root user.
-- The other modules have `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`, `tests/jobserver_status.rs`, `tests/jobserver_submit.rs`, `tests/jobserver_view.rs`, `tests/jobserver_config.rs`, `tests/jobserver_lock.rs` and `tests/jobserver_ps.rs`.
+- The other modules have `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`, `tests/jobserver_status.rs`, `tests/jobserver_submit.rs`, `tests/jobserver_view.rs`, `tests/jobserver_config.rs`, `tests/jobserver_lock.rs`, `tests/jobserver_ps.rs` and `tests/jobserver_summary.rs`.
 
 `tests/cli.rs` tests the subcommands with a real server:
 

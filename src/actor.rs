@@ -448,6 +448,9 @@ pub fn run_looped(
     {
         let api_key =
             read_api_key(judge, env).map_err(|error| format!("loop `{}`: {error}", block.name))?;
+        progress.usage(|usage| {
+            usage.judge_models.insert(judge.model.clone());
+        });
         long_loop = long_loop.judge_client(
             OpenAiClient::new(&judge.base_url, &judge.model, api_key).with_thinking(judge.thinking),
         );

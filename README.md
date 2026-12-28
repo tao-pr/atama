@@ -537,6 +537,11 @@ does not use is `null`:
 - `round`, `max_rounds`, `stalls`, `loop_tokens` and `loop_time_limit_s`:
   the progress of a [long loop](#long-loops).
 
+An agent action also has a `usage` object: `model`, `judge_models`,
+`agent_runs`, `tokens`, `cost_cents`, and the calls of each tool in `tools`.
+These totals continue over the rounds of a long loop and the items of a
+`foreach`. `cpu` of the job is its CPU time in seconds.
+
 Atama writes the agent fields at most every 0.5 seconds. A compaction or a
 failed check writes at once.
 
@@ -544,7 +549,11 @@ Each run also writes `events.jsonl`, with one JSON line and a timestamp
 for each change. The agent events are `compacted`, `check_failed`,
 `context_full` and `handoff`, and in a long loop `round_started`,
 `round_ended` and `loop_passed`. A long loop also writes the handoff of
-each round to `handoff-<task>-<action>-<round>.md`.
+each round to `handoff-<task>-<action>-<round>.md`. An `attempt_record` event
+keeps the actions of an attempt before a retry or a restart clears them.
+
+When a job ends, the run writes `summary.json`, with the totals of all attempts
+(see [Summary of a job](JOBSERVER.md#summary-of-a-job)).
 
 </details>
 
@@ -596,6 +605,9 @@ atama jobserver ps --tree --watch
 # Follow the log of a job until it ends
 atama jobserver logs report -f
 
+# Get the time, the tokens, the tool calls and the failures of a job
+atama jobserver summary report --json
+
 # Cancel a job
 atama jobserver cancel report
 
@@ -617,6 +629,7 @@ To try the read-only commands without a server, use the sample root:
 | `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
+| `atama jobserver summary <id>` | Adds up the time, the tokens, the models, the tool calls and the failures of a job. Flag: `--json` (see [Summary of a job](JOBSERVER.md#summary-of-a-job)). |
 | `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
 | `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
 | `atama jobserver stop` | Stops the server of the root, which first cancels its running jobs. The pending jobs stay. |

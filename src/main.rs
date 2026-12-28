@@ -65,6 +65,9 @@ enum JobserverCommand {
     Ps(PsArgs),
     /// Print the log of a job: its output and the lines of the server
     Logs(LogsArgs),
+    /// Sum up the runs of a job: its time, tokens, models, tool calls and
+    /// failures
+    Summary(SummaryArgs),
     /// Cancel a job: remove a pending job from the queue, or stop a running
     /// job. The job goes to cancelled/ and does not run again
     Cancel(CancelArgs),
@@ -120,6 +123,16 @@ struct LogsArgs {
     /// List the logs of all jobs with the ID, and print no log
     #[arg(long, conflicts_with_all = ["follow", "tail"])]
     all: bool,
+}
+
+#[derive(Args, Debug)]
+struct SummaryArgs {
+    /// The ID of the job
+    id: String,
+
+    /// Print the summary as JSON, with each attempt of each task and action
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -456,6 +469,7 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
         }
         JobserverCommand::Ps(args) => jobserver_ps(&root, &args),
         JobserverCommand::Logs(args) => jobserver_logs(&root, &args),
+        JobserverCommand::Summary(args) => jobserver_summary(&root, &args),
         JobserverCommand::Cancel(args) => jobserver_cancel(&root, &args),
     }
 }
@@ -563,6 +577,32 @@ fn jobserver_ps(root: &Root, args: &PsArgs) -> ExitCode {
         }
         first = false;
         std::thread::sleep(interval);
+    }
+}
+
+/// Prints the summary of a job of `root`. The exit status is 0, or 2 if no
+/// job has the ID. It does not say whether the job succeeded.
+fn jobserver_summary(root: &Root, args: &SummaryArgs) -> ExitCode {
+    let now = chrono::Local::now().fixed_offset();
+    match jobserver::summary::collect(root, &args.id, now, progress::process_alive) {
+        Ok(Some(json)) => {
+            match args.json {
+                true => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json).expect("a JSON value serializes")
+                ),
+                false => print!("{}", jobserver::summary::render(&json)),
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(None) => {
+            print_error(&format!("no job has the ID {}", args.id));
+            ExitCode::from(2)
+        }
+        Err(err) => {
+            print_error(&format!("cannot read the job {}: {err}", args.id));
+            ExitCode::FAILURE
+        }
     }
 }
 
