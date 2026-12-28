@@ -1,9 +1,9 @@
 //! The tree view of `atama status --tree`.
 //!
 //! [`render`] writes the JSON state of a run (see [`crate::progress`]) as a
-//! tree: the job, then each task, then the actions of a task that runs or
-//! failed, with the progress of their agents. The colors follow the status:
-//! green for succeeded, yellow for running, red for failed, and gray for
+//! tree: the job, then each task, then the actions of a task that runs,
+//! failed or used its time, with the progress of their agents. The colors
+//! follow the status: green for succeeded, yellow for running and time up, red for failed, and gray for
 //! pending, skipped and not run. Without Unicode, the tree uses ASCII
 //! characters only.
 
@@ -83,6 +83,7 @@ pub fn format_count(count: u64) -> String {
 fn symbol(status: &str, unicode: bool) -> (&'static str, &'static str) {
     let (unicode_symbol, ascii_symbol, code) = match status {
         "succeeded" => ("✓", "+", GREEN),
+        "time_up" => ("◷", "~", YELLOW),
         "failed" | "died" | "stopped" | "stale" => ("✗", "x", RED),
         "running" => ("▶", ">", YELLOW),
         "pending" => ("○", "o", GRAY),
@@ -149,7 +150,7 @@ pub fn render(state: &Value, color: bool, unicode: bool) -> String {
         };
         let status = task["status"].as_str().unwrap_or("?");
         lines.push(format!("{joint}{}", task_line(task, &next, color, unicode)));
-        if !matches!(status, "running" | "failed") {
+        if !matches!(status, "running" | "failed" | "time_up") {
             continue;
         }
         let actions = task["actions"].as_array().unwrap_or(&empty);
@@ -178,6 +179,7 @@ fn task_line(task: &Value, next: &[&str], color: bool, unicode: bool) -> String 
     parts.extend(elapsed(task));
     match status {
         "skipped" => parts.push(paint(color, GRAY, "skipped")),
+        "time_up" => parts.push(paint(color, YELLOW, "time up")),
         "not_run" => parts.push(paint(color, GRAY, "not run")),
         "pending" if next.contains(&id) => parts.push(paint(color, GRAY, "next")),
         _ => {}
@@ -211,7 +213,7 @@ fn action_details(action: &Value, color: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let status = action["status"].as_str().unwrap_or("?");
     let agent = &action["agent"];
-    if agent.is_object() && matches!(status, "running" | "failed") {
+    if agent.is_object() && matches!(status, "running" | "failed" | "time_up") {
         lines.extend(agent_lines(agent, action["elapsed_s"].as_i64(), color));
     }
     if let Some(error) = action["error"].as_str() {

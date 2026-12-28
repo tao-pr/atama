@@ -213,6 +213,16 @@ pub struct AgentToolLoop<'a> {
     configured: bool,
 }
 
+/// What a run can return if it uses its time before its checks pass.
+#[derive(Default)]
+struct BestOutput {
+    /// The last reply without tool calls. With an output schema, the JSON of
+    /// the last one that matches it.
+    final_reply: Option<String>,
+    /// The last text next to a tool call, without an output schema.
+    text: Option<String>,
+}
+
 /// The conversation and the budget of one run, for [`AgentToolLoop::run_with`]
 /// after the steps end.
 struct RunState {
@@ -701,8 +711,10 @@ impl<'a> AgentToolLoop<'a> {
     /// after `max_steps` replies or `max_iterations` iterations. With a
     /// token budget, it also fails if a reply has no token count, or the run
     /// used the budget before the final reply. It fails if the summary
-    /// request fails. With a time limit, it fails
-    /// if the run used the time before a request or a tool call. With
+    /// request fails. With a time limit, it stops
+    /// if the run used the time before a request or a tool call. An
+    /// `autonomous` agent gets a message before that, and does not fail then
+    /// (see [`RunBudget::time_warning`] and `stop`). With
     /// [`ToolGuard::Judge`], it fails if the guard blocks `max_violations`
     /// calls.
     ///
@@ -861,6 +873,13 @@ impl<'a> AgentToolLoop<'a> {
         // if the server sent them (see `context::estimate_next`).
         let mut last_prompt: Option<(u64, usize)> = None;
         let mut compactions = 0;
+        // Whether the conversation has the time warning, and whether the run
+        // ever sent it. A compaction removes it from the conversation.
+        let mut has_warning = false;
+        let mut warned = false;
+        // The output of a run that uses its time: the last final reply, or
+        // before the first one, the last text of the model.
+        let mut best = BestOutput::default();
         loop {
             if crate::signals::stopping() {
                 return Err(format!("`{}` stopped by a signal", self.label()));
@@ -868,7 +887,10 @@ impl<'a> AgentToolLoop<'a> {
             let now = (self.clock)();
             let step = match budget.check_time(now).and_then(|()| budget.start_step()) {
                 Ok(step) => step,
-                Err(reason) => return Err(self.stop_error(&reason, &checks, last_failure)),
+                Err(reason) => {
+                    let error = self.stop_error(&reason, &checks, last_failure);
+                    return self.stop(&reason, error, best, warned);
+                }
             };
             let at = self.position(budget, step);
             if let Some(limit) = self.context.limit() {
@@ -904,6 +926,7 @@ impl<'a> AgentToolLoop<'a> {
                                 sent = 2;
                                 last_prompt = None;
                                 compactions += 1;
+                                has_warning = false;
                                 let tokens = context::estimate_tokens(messages);
                                 self.progress.agent_event(
                                     "compacted",
@@ -957,6 +980,32 @@ impl<'a> AgentToolLoop<'a> {
                         }
                     }
                 }
+            }
+            if self.agent == AgentType::Autonomous
+                && !has_warning
+                && let Some((left, max)) = budget.time_warning(now)
+            {
+                let text = time_warning_text(left, max);
+                self.write_debug(format!(
+                    "=== {} {at}: time warning, {}s left ===",
+                    self.label(),
+                    left.as_secs()
+                ));
+                // Some servers reject two user messages in a row. The last
+                // user message was not sent yet.
+                match messages.last_mut() {
+                    Some(Message::User(last)) => *last = format!("{last}\n\n{text}"),
+                    _ => messages.push(Message::User(text)),
+                }
+                if !warned {
+                    self.progress.agent_event(
+                        "time_warning",
+                        serde_json::json!({"left_s": left.as_secs()}),
+                        |_| {},
+                    );
+                }
+                has_warning = true;
+                warned = true;
             }
             if self.progress.is_enabled() {
                 let context_tokens = context::estimate_next(messages, last_prompt);
@@ -1045,6 +1094,10 @@ impl<'a> AgentToolLoop<'a> {
                     Ok(output) => return Ok(output),
                     Err(rejection) => rejection,
                 };
+                best.final_reply = match &self.output_schema {
+                    Some(schema) => schema.check_reply(&text).ok().or(best.final_reply),
+                    None => Some(text),
+                };
                 self.write_debug(format!(
                     "=== {} {at}: {} ===\n{error}",
                     self.label(),
@@ -1068,7 +1121,8 @@ impl<'a> AgentToolLoop<'a> {
                                 .agent(|agent| agent.iteration = Some(iteration));
                         }
                         Err(reason) => {
-                            return Err(self.stop_error(&reason, &checks, Some((index, error))));
+                            let error = self.stop_error(&reason, &checks, Some((index, error)));
+                            return self.stop(&reason, error, best, warned);
                         }
                     }
                 }
@@ -1076,6 +1130,14 @@ impl<'a> AgentToolLoop<'a> {
                 messages.push(Message::User(message));
                 last_failure = Some((index, error));
                 continue;
+            }
+            if self.output_schema.is_none()
+                && let Some(text) = reply
+                    .content
+                    .as_ref()
+                    .filter(|text| !text.trim().is_empty())
+            {
+                best.text = Some(text.clone());
             }
             let calls = reply.tool_calls.clone();
             messages.push(Message::Assistant(reply));
@@ -1085,7 +1147,8 @@ impl<'a> AgentToolLoop<'a> {
                     return Err(format!("`{}` stopped by a signal", self.label()));
                 }
                 if let Err(reason) = budget.check_time((self.clock)()) {
-                    return Err(self.stop_error(&reason, &checks, last_failure));
+                    let error = self.stop_error(&reason, &checks, last_failure);
+                    return self.stop(&reason, error, best, warned);
                 }
                 self.progress.tool_called(&call.name);
                 if let Some(guardrails) = &guarded {
@@ -1184,6 +1247,36 @@ impl<'a> AgentToolLoop<'a> {
                 });
             }
         }
+    }
+
+    /// The end of a run that stops for `reason` with `error`.
+    ///
+    /// If an `autonomous` agent used its time, the run ends with `TIME_UP`:
+    /// it marks the action (see [`ActionProgress::mark_time_up`]) and
+    /// returns `best`, so the job goes on as after a success. The same is
+    /// true if the agent used its last iteration after the time warning,
+    /// because the warning asked it to finish. In a long loop, the run
+    /// fails, and the loop decides what comes next.
+    fn stop(
+        &mut self,
+        reason: &StopReason,
+        error: String,
+        best: BestOutput,
+        warned: bool,
+    ) -> Result<String, String> {
+        let time_up = match reason {
+            StopReason::Time { .. } => true,
+            StopReason::Iterations { .. } => warned,
+            _ => false,
+        };
+        if !time_up || self.agent != AgentType::Autonomous || self.limits.in_loop {
+            return Err(error);
+        }
+        self.write_debug(format!("=== {} time up ===\n{error}", self.label()));
+        self.progress
+            .agent_event("time_up", serde_json::json!({"reason": error}), |_| {});
+        self.progress.mark_time_up();
+        Ok(best.final_reply.or(best.text).unwrap_or_default())
     }
 
     /// The error of a run that stops for `reason`. If the run used all its
@@ -1343,6 +1436,23 @@ fn pretty_json(text: &str) -> String {
         Ok(json) => serde_json::to_string_pretty(&json).expect("JSON values always serialize"),
         Err(_) => text.to_string(),
     }
+}
+
+/// The message that tells an `autonomous` agent to save its results, because
+/// only `left` is left of its time limit `max`.
+fn time_warning_text(left: Duration, max: Duration) -> String {
+    let left = match left.as_secs() {
+        seconds @ 0..120 => format!("{seconds} seconds"),
+        seconds => format!("{} minutes", seconds.div_ceil(60)),
+    };
+    format!(
+        "Time warning: about {left} are left of your time limit of {}. Save the best results \
+         that you have so far now, in the files that the task names. After that, continue only \
+         with work that you can finish in the time that is left. Before the time ends, reply \
+         without tool calls, with your best result and a list of what is not done. At the end \
+         of the time the run stops, and the next task gets the results that you saved.",
+        format_duration(max)
+    )
 }
 
 /// The task, followed by the input, or `None` if both are empty.

@@ -552,7 +552,8 @@ is 4 steps in iteration 1. `max_steps=` limits the steps of the whole run.
 The run stops at the first of these events:
 
 - The success checks pass. The action succeeds, and the output is the last reply.
-- The run used all its iterations, steps, tokens or time. The action fails, and the error has the last error of the success checks.
+- The run used its time. The action ends with the status `time_up` (see [Time limit](#time-limit)).
+- The run used all its iterations, steps or tokens. The action fails, and the error has the last error of the success checks.
 - The guard blocked `max_violations` tool calls. The action fails.
 
 The agent has the tools `bash`, `read_file`, `write_file` and `list_files`,
@@ -564,7 +565,7 @@ limit is no longer offered. The agent takes these options:
 | `success_check="<command>"` | One of the two | A bash command. Exit status 0 means that the task is done. The agent gets the exit status and the last 5,000 characters of stdout and stderr of a failed check. |
 | `success="<criteria>"` | One of the two | Success criteria in natural language, which the judge examines. The agent gets the reason of a failed check. |
 | `max_iterations=<n>` | No | The most iterations, a number above 0. The default is 5. |
-| `max_time=<duration>` | No | The most wall clock time of the action, as in `90s`, `20m` or `1h`. The default is `30m`. At the limit, a running `bash` call or success check stops, with all its child processes. |
+| `max_time=<duration>` | No | The most wall clock time of the action, as in `90s`, `20m` or `1h`. The default is `30m`. At the limit, a running `bash` call or success check stops, with all its child processes. See [Time limit](#time-limit). |
 | `guardrails="<text>"` | No | Rules that the agent must obey, in natural language. Atama puts them into the system prompt. |
 | `toolGuard=<prompt\|judge>` | No | `prompt`, the default, only puts the guardrails into the system prompt. `judge` needs `guardrails=`, and also sends each tool call to the judge before it runs. A call that breaks a guardrail does not run, and the agent gets the reason. |
 | `max_violations=<n>` | No | The most tool calls that the guard blocks before the action fails. The default is 3. |
@@ -604,13 +605,39 @@ limits only writes to the paths that you name.
     - toolGuard=judge
 ```
 
+#### Time limit
+
+When 10 minutes of `max_time=` are left, the model gets a message to save its
+best results in the files that the task names, and then to finish. If
+`max_time=` is below 20 minutes, the message comes when half of the time is
+left. The message goes with the next request, so a long tool call can delay it.
+
+If the success checks pass before the end of the time, the action succeeds as
+usual. At the end of the time, the action and its task get the status
+`time_up` in place of `succeeded` or `failed`:
+
+- The job goes on as after a success. The next actions of the task run, `if_succeed` runs, and `begin_if: task(<id>) succeed` is true. `if_fail` and its retries do not run.
+- The output is the last reply without tool calls, also if its checks failed. Before the first such reply, it is the last text of the model, or empty.
+- With `output_schema=`, the output is the last reply that matches the schema, or empty.
+- The files that the agent wrote stay.
+
+The action also ends with `time_up` if the agent used its last iteration after
+the message. If an action of the task fails, the task fails.
+
+The success checks did not pass, so the next task can get incomplete results.
+If the next task needs complete results, examine them there first.
+
+In a [long loop](#long-loops), the model gets the message too, but a round that
+used its time fails, and the loop starts the next round. A loop that used the
+`max_time:` of its block fails.
+
 #### Steps of a run
 
 A run of an `autonomous` agent has these steps. The names in code font are
 the types and functions in `src/agent_loop_openai_compat/`.
 
 1. The loop starts with the system prompt and the task. It makes the list of `FinalLoopCheck`s from the options: `SchemaCheck`, `CommandCheck`, then `SuccessJudge`.
-2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
+2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. If little time is left, the model gets the message of [Time limit](#time-limit). With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
 3. The loop sends the conversation to the model. The model replies with tool calls or with a final text.
 4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead, and a denied call does not run but is not a violation.
 5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. The result goes into the conversation, and the loop goes back to step 2.

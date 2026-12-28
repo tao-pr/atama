@@ -93,6 +93,9 @@ pub enum Status {
     Pending,
     Running,
     Succeeded,
+    /// An `autonomous` agent used its time limit. The job goes on as after
+    /// `succeeded`. Only a task or an action has it.
+    TimeUp,
     Failed,
     /// The `begin_if` condition of the task was not met.
     Skipped,
@@ -113,6 +116,7 @@ impl Status {
             Status::Pending => "pending",
             Status::Running => "running",
             Status::Succeeded => "succeeded",
+            Status::TimeUp => "time_up",
             Status::Failed => "failed",
             Status::Skipped => "skipped",
             Status::NotRun => "not_run",
@@ -128,6 +132,7 @@ impl Status {
             Status::Pending,
             Status::Running,
             Status::Succeeded,
+            Status::TimeUp,
             Status::Failed,
             Status::Skipped,
             Status::NotRun,
@@ -145,6 +150,7 @@ impl Status {
             TaskStatus::NotRun => Status::NotRun,
             TaskStatus::Skipped => Status::Skipped,
             TaskStatus::Succeeded => Status::Succeeded,
+            TaskStatus::TimeUp => Status::TimeUp,
             TaskStatus::Failed => Status::Failed,
         }
     }
@@ -481,6 +487,7 @@ impl Progress {
             progress: self.clone(),
             task,
             action,
+            time_up: Arc::default(),
         }
     }
 
@@ -628,6 +635,12 @@ impl Progress {
     /// It changes nothing if the action does not run, for example if the
     /// runner already reported its end.
     pub fn action_ended(&self, task: usize, action: usize, result: Result<(), &str>) {
+        self.end_action(task, action, result, false);
+    }
+
+    /// Ends an action as [`Progress::action_ended`] does. With `time_up`, an
+    /// `Ok` action gets the status `time_up`.
+    fn end_action(&self, task: usize, action: usize, result: Result<(), &str>, time_up: bool) {
         let running = self.inner.as_ref().is_some_and(|inner| {
             inner.lock().tasks[task].actions[action].status == Status::Running
         });
@@ -635,10 +648,10 @@ impl Progress {
             return;
         }
         let now = self.now();
-        let status = if result.is_ok() {
-            Status::Succeeded
-        } else {
-            Status::Failed
+        let status = match result {
+            Ok(()) if time_up => Status::TimeUp,
+            Ok(()) => Status::Succeeded,
+            Err(_) => Status::Failed,
         };
         let mut event = json!({
             "event": "action_ended",
@@ -763,12 +776,16 @@ impl Progress {
 }
 
 /// The progress of one action, for the code that runs it. A handle from
-/// [`ActionProgress::disabled`] does nothing.
+/// [`ActionProgress::disabled`] only keeps the mark of
+/// [`ActionProgress::mark_time_up`], because the executor needs it also
+/// without a run directory.
 #[derive(Debug, Clone, Default)]
 pub struct ActionProgress {
     progress: Progress,
     task: usize,
     action: usize,
+    /// Shared by the clones of the handle.
+    time_up: Arc<AtomicBool>,
 }
 
 impl ActionProgress {
@@ -791,7 +808,20 @@ impl ActionProgress {
     /// The action ended with `result`: `Ok` or the error. It changes
     /// nothing if the action does not run.
     pub fn end(&self, result: Result<(), &str>) {
-        self.progress.action_ended(self.task, self.action, result);
+        self.progress
+            .end_action(self.task, self.action, result, self.is_time_up());
+    }
+
+    /// The agent of the action used its time limit, and the action returns
+    /// what the agent has. The action and its task then get the status
+    /// `time_up` in place of `succeeded`.
+    pub fn mark_time_up(&self) {
+        self.time_up.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the agent of the action used its time limit.
+    pub fn is_time_up(&self) -> bool {
+        self.time_up.load(Ordering::SeqCst)
     }
 
     /// Applies `change` to the agent state of the action. The writer

@@ -367,13 +367,17 @@ A time is text with an offset, as in `2026-12-28T15:35:29+01:00`.
 A task has `id`, `status`, `elapsed_s` (the seconds of all its attempts), the
 totals and `attempts`. A task that did not start has no attempts.
 
+The status `time_up` means that an `autonomous` agent used its time limit. It
+counts as a success, so the job goes on, and it is not in `failures`. But the
+success checks of the agent did not pass, so its results can be incomplete.
+
 An attempt has these fields. It has no totals:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `restarts` | number | The restarts of the job before the attempt. |
 | `attempt` | number | The number of the attempt, from 1. It starts again after a restart of the job. |
-| `status` | text | `running`, `succeeded` or `failed`. |
+| `status` | text | `running`, `succeeded`, `time_up` or `failed`. |
 | `started_at`, `ended_at` | time or `null` | The start and the end. |
 | `elapsed_s` | number | The seconds of the attempt. |
 | `actions` | list | One object for each action. |
@@ -384,7 +388,7 @@ An action has these fields, and the totals:
 | --- | --- | --- |
 | `index` | number | The position in the task, from 0. |
 | `action` | text | The action with its options. |
-| `status` | text | `pending`, `running`, `succeeded`, `failed` or `not_run`. |
+| `status` | text | `pending`, `running`, `succeeded`, `time_up`, `failed` or `not_run`. |
 | `started_at`, `ended_at` | time or `null` | The start and the end. |
 | `elapsed_s` | number or `null` | The seconds of the action. |
 | `error` | text or `null` | The error of a failed action. |

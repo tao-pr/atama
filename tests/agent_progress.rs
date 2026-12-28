@@ -282,3 +282,66 @@ fn the_usage_counts_failed_and_denied_calls_and_the_tokens_of_the_judge() {
     );
     remove_dir(&dir);
 }
+
+#[test]
+fn a_used_time_limit_gives_the_status_time_up() {
+    let (dir, progress, action) = running_action("time-up");
+    let start = std::time::Instant::now();
+    // Each look at the clock is 7 seconds later.
+    let looks = std::cell::Cell::new(0);
+    let mut client = Scripted(vec![call("edit"), call("edit"), call("edit")].into());
+    let output = AgentToolLoop::new(AgentType::Autonomous)
+        .max_steps(20)
+        .max_time(Some(Duration::from_secs(30)))
+        .clock(move || {
+            looks.set(looks.get() + 1);
+            start + Duration::from_secs(7 * (looks.get() - 1))
+        })
+        .with_tools(vec![Box::new(Edit)])
+        .progress(action.clone())
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    assert_eq!(output, "");
+    action.end(Ok(()));
+    progress.task_ended(0, atama::TaskStatus::TimeUp, 1);
+    progress.finish(&atama::JobReport {
+        outcome: atama::JobOutcome::Completed,
+        restarts: 0,
+        tasks: vec![atama::TaskReport {
+            id: "Fix".into(),
+            status: atama::TaskStatus::TimeUp,
+            attempts: 1,
+        }],
+    });
+
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(progress.dir().unwrap().join(name)).unwrap())
+            .unwrap()
+    };
+    let state = read(STATE_FILE);
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["tasks"][0]["status"], "time_up");
+    assert_eq!(state["tasks"][0]["actions"][0]["status"], "time_up");
+    let summary = read("summary.json");
+    assert_eq!(summary["tasks"][0]["status"], "time_up");
+    assert_eq!(summary["failures"], serde_json::json!([]));
+
+    let events = events(&progress);
+    let named = |name: &str| {
+        events
+            .iter()
+            .filter(|e| e["event"] == name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named("time_warning").len(), 1);
+    assert!(named("time_warning")[0]["left_s"].as_u64().unwrap() <= 15);
+    assert_eq!(
+        named("time_up")[0]["reason"],
+        "`agent:autonomous` did not finish in its time limit of 30s"
+    );
+    assert_eq!(
+        atama::progress::Status::parse("time_up"),
+        Some(atama::progress::Status::TimeUp)
+    );
+    remove_dir(&dir);
+}

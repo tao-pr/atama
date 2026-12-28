@@ -353,6 +353,17 @@ At the deadline, `actor::run_process` kills the whole process group of the
 command with `SIGKILL`, child processes included. It fails with "`<cmd>` stopped
 after <n>s, because the time limit of the run is used".
 
+At the end of the time, `AgentToolLoop::stop` returns the best output as `Ok`
+and calls `ActionProgress::mark_time_up`. `ActionProgress` keeps this mark also
+without a run directory, and the executor reads it for `TaskStatus::TimeUp`
+(`time_up`). `TaskStatus::is_success` is true for it, so hooks and `begin_if`
+see a success.
+
+- `RunBudget::time_warning` says when the model gets `time_warning_text`: at `TIME_WARNING` (10 minutes) before the end, or at half of a shorter limit.
+- After a compaction, the loop sends the warning again.
+- The last iteration after the warning also ends with `time_up`.
+- In a long loop (`RoundLimits::in_loop`), `stop` gives the error, so the round fails.
+
 The debug headers name the iteration, as in `iteration 2 step 3`, if a run has
 more than one. With a time limit, the request header shows the used time, as in
 `41s of 30m`. Tests are in `tests/autonomous.rs` and `tests/timeout.rs`.
@@ -815,8 +826,8 @@ its events. `Progress::end` writes it to `summary.json` with `run_summary::write
 job. No run is 2. `progress::list_line` makes a line of `--list`.
 
 `src/status_tree.rs` writes a state for `--tree` (`status_tree::render`). It
-shows the actions of a running or failed task, and the agent lines of a running
-or failed action.
+shows the actions and the agent lines of a task that runs, failed or used its
+time.
 
 - It colors by status with `printer::paint`, and shows the context in yellow at `CONTEXT_WARNING` (80%).
 - `status_tree::unicode_allowed` reads `LC_ALL`, `LC_CTYPE` and `LANG`. Without UTF-8, the tree uses ASCII.

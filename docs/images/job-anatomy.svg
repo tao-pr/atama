@@ -1,0 +1,151 @@
+<svg width="940" height="734" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 734" role="img" aria-label="Anatomy of a job: a job has tasks, a task has actions, an agent action has iterations, and an iteration has steps. Only an autonomous agent can have more than one iteration.">
+<style>
+:root {
+  color-scheme: light;
+  --bg: #ffffff; --fg: #0a0a0a; --muted: #2b2b2b; --line: #0a0a0a;
+  --box: #ffffff; --root: #ffffff;
+  --pending: #ffb454; --running: #38bdf8; --done: #34d399;
+  --failed: #f472b6; --cancelled: #ececec;
+  --sans: "SF Pro Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+svg text { fill: var(--fg); font: 600 13px var(--sans); }
+svg .mono { font: 700 12px var(--mono); }
+svg .small { font-size: 11.5px; font-weight: 600; }
+svg .title { font-weight: 800; }
+svg .label { stroke: var(--bg); stroke-width: 4; stroke-linejoin: round; paint-order: stroke; }
+svg .edge { stroke: var(--line); stroke-width: 2; fill: none; stroke-linejoin: round; }
+svg .dash { stroke-dasharray: 6 4; }
+svg .box, svg .pending, svg .running, svg .done, svg .failed, svg .cancelled { stroke: var(--line); stroke-width: 2.5; stroke-linejoin: round; }
+svg .root { fill: var(--root); stroke: var(--line); stroke-width: 2.5; stroke-dasharray: 8 5; }
+svg .box { fill: var(--box); }
+svg .pending { fill: var(--pending); }
+svg .running { fill: var(--running); }
+svg .done { fill: var(--done); }
+svg .failed { fill: var(--failed); }
+svg .cancelled { fill: var(--cancelled); }
+svg .arrowhead { fill: var(--line); }
+svg .h { font-size: 16px; font-weight: 800; }
+</style>
+<rect width="100%" height="100%" fill="var(--bg)"/>
+  <defs>
+    <marker id="an" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="arrowhead"/>
+    </marker>
+  </defs>
+
+  <!-- the levels -->
+  <rect x="16" y="16" width="164" height="68" rx="8" class="box"/>
+  <text x="98" y="37" text-anchor="middle" class="title">Job</text>
+  <text x="98" y="56" text-anchor="middle" class="small">one markdown file</text>
+  <text x="98" y="72" text-anchor="middle" class="small">the # heading</text>
+  <path d="M180,50 L200,50" class="edge" marker-end="url(#an)"/>
+  <rect x="202" y="16" width="164" height="68" rx="8" class="cancelled"/>
+  <text x="284" y="37" text-anchor="middle" class="title">Task</text>
+  <text x="284" y="56" text-anchor="middle" class="small">one ## heading</text>
+  <text x="284" y="72" text-anchor="middle" class="small">has one or more actions</text>
+  <path d="M366,50 L386,50" class="edge" marker-end="url(#an)"/>
+  <rect x="388" y="16" width="164" height="68" rx="8" class="running"/>
+  <text x="470" y="37" text-anchor="middle" class="title">Action</text>
+  <text x="470" y="56" text-anchor="middle" class="small">one bullet of a task</text>
+  <text x="470" y="72" text-anchor="middle" class="small">a script or an agent</text>
+  <path d="M552,50 L572,50" class="edge" marker-end="url(#an)"/>
+  <rect x="574" y="16" width="164" height="68" rx="8" class="pending"/>
+  <text x="656" y="37" text-anchor="middle" class="title">Iteration</text>
+  <text x="656" y="56" text-anchor="middle" class="small">one attempt of an agent</text>
+  <text x="656" y="72" text-anchor="middle" class="small">at its whole task</text>
+  <path d="M738,50 L758,50" class="edge" marker-end="url(#an)"/>
+  <rect x="760" y="16" width="164" height="68" rx="8" class="done"/>
+  <text x="842" y="37" text-anchor="middle" class="title">Step</text>
+  <text x="842" y="56" text-anchor="middle" class="small">one request to the model</text>
+  <text x="842" y="72" text-anchor="middle" class="small">and its one reply</text>
+
+  <!-- Without an autonomous agent: 1 iteration -->
+  <text x="239" y="120" text-anchor="middle" class="h">Without an autonomous agent: 1 iteration</text>
+  <rect x="16" y="134" width="446" height="506" rx="8" class="box"/>
+  <text x="30" y="156" class="title">Job</text>
+  <text x="64" y="156" class="small mono">fix-tests.md</text>
+  <rect x="28" y="168" width="422" height="76" rx="8" class="cancelled"/>
+  <text x="40" y="188" class="title">Task 1</text>
+  <text x="90" y="188" class="small mono">## Collect</text>
+  <rect x="40" y="198" width="398" height="34" rx="8" class="running"/>
+  <text x="52" y="220" class="title">Action</text>
+  <text x="102" y="220" class="small mono">bash</text>
+  <text x="420" y="220" text-anchor="end" class="small">no model: no iterations, no steps</text>
+  <rect x="28" y="256" width="422" height="372" rx="8" class="cancelled"/>
+  <text x="40" y="276" class="title">Task 2</text>
+  <text x="90" y="276" class="small mono">## Build</text>
+  <rect x="40" y="286" width="398" height="330" rx="8" class="running"/>
+  <text x="52" y="307" class="title">Action</text>
+  <text x="102" y="307" class="small mono">agent:coder</text>
+  <rect x="52" y="318" width="374" height="90" rx="8" class="pending"/>
+  <text x="64" y="338" class="title">Iteration 1</text>
+  <rect x="63" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="119" y="368" text-anchor="middle" class="title">Step 1</text>
+  <text x="119" y="385" text-anchor="middle" class="small mono">bash</text>
+  <rect x="183" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="239" y="368" text-anchor="middle" class="title">Step 2</text>
+  <text x="239" y="385" text-anchor="middle" class="small mono">bash</text>
+  <rect x="303" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="359" y="368" text-anchor="middle" class="title">Step 3</text>
+  <text x="359" y="385" text-anchor="middle" class="small mono">final reply</text>
+  <path d="M239,408 L239,428" class="edge" marker-end="url(#an)"/>
+  <rect x="92" y="430" width="294" height="28" rx="8" class="box"/>
+  <text x="239" y="449" text-anchor="middle" class="small">The action ends with the final reply</text>
+  <rect x="52" y="482" width="374" height="90" rx="8" class="root"/>
+  <text x="239" y="522" text-anchor="middle" class="title">No iteration 2</text>
+  <text x="239" y="541" text-anchor="middle" class="small">the agent has only one attempt</text>
+
+  <!-- With an autonomous agent: 1 or more iterations -->
+  <text x="701" y="120" text-anchor="middle" class="h">With an autonomous agent: 1 or more iterations</text>
+  <rect x="478" y="134" width="446" height="506" rx="8" class="box"/>
+  <text x="492" y="156" class="title">Job</text>
+  <text x="526" y="156" class="small mono">feature.md</text>
+  <rect x="490" y="168" width="422" height="76" rx="8" class="cancelled"/>
+  <text x="502" y="188" class="title">Task 1</text>
+  <text x="552" y="188" class="small mono">## Collect</text>
+  <rect x="502" y="198" width="398" height="34" rx="8" class="running"/>
+  <text x="514" y="220" class="title">Action</text>
+  <text x="564" y="220" class="small mono">bash</text>
+  <text x="882" y="220" text-anchor="end" class="small">no model: no iterations, no steps</text>
+  <rect x="490" y="256" width="422" height="372" rx="8" class="cancelled"/>
+  <text x="502" y="276" class="title">Task 2</text>
+  <text x="552" y="276" class="small mono">## Build</text>
+  <rect x="502" y="286" width="398" height="330" rx="8" class="running"/>
+  <text x="514" y="307" class="title">Action</text>
+  <text x="564" y="307" class="small mono">agent:autonomous</text>
+  <rect x="514" y="318" width="374" height="90" rx="8" class="pending"/>
+  <text x="526" y="338" class="title">Iteration 1</text>
+  <rect x="525" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="581" y="368" text-anchor="middle" class="title">Step 1</text>
+  <text x="581" y="385" text-anchor="middle" class="small mono">read_file</text>
+  <rect x="645" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="701" y="368" text-anchor="middle" class="title">Step 2</text>
+  <text x="701" y="385" text-anchor="middle" class="small mono">write_file</text>
+  <rect x="765" y="348" width="112" height="48" rx="8" class="done"/>
+  <text x="821" y="368" text-anchor="middle" class="title">Step 3</text>
+  <text x="821" y="385" text-anchor="middle" class="small mono">final reply</text>
+  <path d="M701,408 L701,424" class="edge" marker-end="url(#an)"/>
+  <rect x="554" y="426" width="294" height="28" rx="8" class="failed"/>
+  <text x="701" y="445" text-anchor="middle" class="small">Success check fails: try again, with the reason</text>
+  <path d="M701,454 L701,470" class="edge" marker-end="url(#an)"/>
+  <rect x="514" y="472" width="374" height="90" rx="8" class="pending"/>
+  <text x="526" y="492" class="title">Iteration 2</text>
+  <rect x="525" y="502" width="112" height="48" rx="8" class="done"/>
+  <text x="581" y="522" text-anchor="middle" class="title">Step 4</text>
+  <text x="581" y="539" text-anchor="middle" class="small mono">write_file</text>
+  <rect x="645" y="502" width="112" height="48" rx="8" class="done"/>
+  <text x="701" y="522" text-anchor="middle" class="title">Step 5</text>
+  <text x="701" y="539" text-anchor="middle" class="small mono">bash</text>
+  <rect x="765" y="502" width="112" height="48" rx="8" class="done"/>
+  <text x="821" y="522" text-anchor="middle" class="title">Step 6</text>
+  <text x="821" y="539" text-anchor="middle" class="small mono">final reply</text>
+  <path d="M701,562 L701,576" class="edge" marker-end="url(#an)"/>
+  <rect x="554" y="578" width="294" height="28" rx="8" class="box"/>
+  <text x="701" y="597" text-anchor="middle" class="small">Success check passes: the action ends</text>
+
+  <!-- long loop -->
+  <rect x="16" y="656" width="908" height="62" rx="8" class="root"/>
+  <text x="470" y="680" text-anchor="middle" class="title">Optional level: a long loop (loop=&lt;name&gt;) puts rounds between the action and its iterations</text>
+  <text x="470" y="701" text-anchor="middle" class="small">Each round is a new run of the agent, of any type, with a new context. Iterations and steps start again at 1.</text>
+</svg>

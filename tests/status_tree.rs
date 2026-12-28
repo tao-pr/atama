@@ -271,3 +271,26 @@ fn a_long_loop_shows_its_round_stalls_time_and_tokens() {
         "{tree}"
     );
 }
+
+#[test]
+fn shows_the_agent_of_a_task_that_used_its_time() {
+    let state = json!({
+        "run_id": "r", "job": "J", "status": "succeeded", "elapsed_s": 1800,
+        "tasks": [{
+            "id": "Fix", "status": "time_up", "attempts": 1, "elapsed_s": 1800,
+            "actions": [{
+                "index": 0, "action": "agent:autonomous", "status": "time_up", "elapsed_s": 1800,
+                "agent": {"agent": "autonomous", "profile": "local", "step": 12, "max_steps": 50}
+            }]
+        }]
+    });
+    let tree = render(&state, false, true);
+    assert!(tree.contains("└── ◷ Fix  30m00s  time up\n"), "{tree}");
+    assert!(
+        tree.contains("◷ agent:autonomous (local)  30m00s\n"),
+        "{tree}"
+    );
+    assert!(tree.contains("step 12/50"), "{tree}");
+    assert!(render(&state, false, false).contains("~ Fix"));
+    assert!(render(&state, true, true).contains("\u{1b}[33m◷ Fix"));
+}

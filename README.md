@@ -1,7 +1,7 @@
 # Atama 🧑🏻‍🦲
 
 **Atama runs a workflow that you write in one markdown file, easy to read for human, easy to steer agents and scripts.** Each `##`
-heading is a task, and each bullet is a step: a shell command, an API
+heading is a task, and each bullet is an action: a shell command, an API
 call, a file action, or an AI agent. Atama runs it the same way each time. Easy to switch models without changing workflow.
 
 - Write the workflow as markdown, and keep it in git with your code.
@@ -28,7 +28,7 @@ cargo build --release
 ## A job is one markdown file
 
 The `#` heading names the job. Each `##` heading is a task, and its name is
-its ID. The bullets of a task set its steps and its rules:
+its ID. The bullets of a task set its actions and its rules:
 
 ```markdown
 # Name of the job
@@ -65,6 +65,19 @@ gpt: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KE
 
 # Name of the job
 ````
+
+### Anatomy of a job
+
+A job has tasks, and a task has actions. An action that runs an agent also has
+iterations and steps:
+
+![The levels of a job: job, task, action, iteration and step. A coder agent has one iteration. An autonomous agent starts another iteration when its success check fails.](docs/images/job-anatomy.svg)
+
+- A step is one request to the model and its one reply. Atama runs the tool calls of the reply before the next step.
+- An iteration is one attempt at the whole task. It ends when the agent replies without a tool call.
+- Only an `autonomous` agent can have more than one iteration. If its success checks fail, it gets the reason and tries again, up to `max_iterations=` (default 5).
+- `coder` and `summarizer` agents always have one iteration. A `claude-agent` counts turns, not iterations (see [ACTIONS.md](ACTIONS.md#agentclaude-agent)).
+- A [long loop](#long-loops) adds rounds. Each round is a new run of the agent, with a new context.
 
 ## Three examples, from simple to advanced
 
@@ -380,6 +393,10 @@ An `autonomous` agent works until its success checks pass: a bash command
 (`success_check=`), criteria for a judge model (`success=`), or both. Limits
 on iterations, steps, tokens and time stop the run.
 
+When 10 minutes of `max_time=` are left, the agent gets a message to save its
+best results. At the end of the time, the task gets the status `time_up`, and
+the job goes on as after a success (see [Time limit](ACTIONS.md#time-limit)).
+
 - `guardrails=` sets rules, and a judge can block a tool call that breaks them.
 - `protect=` names paths that the agent cannot write, and the [macOS sandbox](ACTIONS.md#protected-paths) enforces it.
 - A ```` ```budget:<name> ```` block shares limits and tools between actions (see [Budget blocks](ACTIONS.md#budget-blocks)).
@@ -454,8 +471,8 @@ atama status --list            # One line for each run, oldest first
 ```
 
 `--interval <seconds>` changes the time between two prints of `--watch`.
-The tree shows the actions of a running or failed task, and the progress
-of each running agent:
+The tree shows the actions of a task that runs, failed or used its time, and
+the progress of their agents:
 
 ```text
 Agent demo  running  5s  (run 20261130-221559-22688)
@@ -467,7 +484,7 @@ Agent demo  running  5s  (run 20261130-221559-22688)
 └── ○ Report  next
 ```
 
-Green is succeeded (`✓`), yellow is running (`▶`) or a context at its
+Green is succeeded (`✓`), yellow is running (`▶`), time up (`◷`) or a context at its
 limit, red is failed (`✗`), and gray is pending (`○`), skipped (`-`) or
 not run (`·`). `NO_COLOR` turns the colors off. If `LC_ALL`, `LC_CTYPE` or
 `LANG` does not name UTF-8, the tree uses ASCII characters only.
@@ -517,7 +534,7 @@ pending tasks whose `begin_if` can still be true:
 ```
 
 A task or an action has the status `pending`, `running`, `succeeded`,
-`failed`, `skipped` or `not_run`, and a failed action has its `error`. An
+`time_up`, `failed`, `skipped` or `not_run`, and a failed action has its `error`. An
 agent action also has an `agent` object, where a field that the agent type
 does not use is `null`:
 
@@ -547,7 +564,7 @@ failed check writes at once.
 
 Each run also writes `events.jsonl`, with one JSON line and a timestamp
 for each change. The agent events are `compacted`, `check_failed`,
-`context_full` and `handoff`, and in a long loop `round_started`,
+`time_warning`, `time_up`, `context_full` and `handoff`, and in a long loop `round_started`,
 `round_ended` and `loop_passed`. A long loop also writes the handoff of
 each round to `handoff-<task>-<action>-<round>.md`. An `attempt_record` event
 keeps the actions of an attempt before a retry or a restart clears them.

@@ -16,6 +16,8 @@ use atama::agent_loop_openai_compat::tools::{
     AUTONOMOUS_DEFAULT_TOOLS, DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES, Limited, default_tools,
 };
 use atama::agent_loop_openai_compat::{ChatClient, Message, Reply, Tool, ToolCall};
+use atama::long_loop::RoundLimits;
+use atama::progress::ActionProgress;
 use atama::schema::OutputSchema;
 
 fn text(content: &str) -> Reply {
@@ -289,19 +291,26 @@ fn stops_before_a_request_when_the_time_is_used() {
     let clock = now.clone();
     let mut client = ScriptedClient::new(vec![call("c1", "wait"), call("c2", "wait")]);
     let mut out = Vec::new();
-    let err = autonomous()
+    let action = ActionProgress::disabled();
+    let output = autonomous()
         .max_time(Some(Duration::from_secs(60)))
         .clock(move || clock.get())
         .with_tools(vec![tool])
         .debug(&mut out)
+        .progress(action.clone())
         .run_with(&mut client, "fix it", "")
-        .unwrap_err();
-    assert_eq!(
-        err,
-        "`agent:autonomous` did not finish in its time limit of 1m"
-    );
+        .unwrap();
+    assert_eq!(output, "");
+    assert!(action.is_time_up());
     assert_eq!(waits.get(), 2);
     let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(
+            "=== agent:autonomous time up ===\n\
+             `agent:autonomous` did not finish in its time limit of 1m\n"
+        ),
+        "{out}"
+    );
     assert!(out.contains("tools: wait, 0s of 1m) ==="), "{out}");
     assert!(out.contains("tools: wait, 40s of 1m) ==="), "{out}");
 }
@@ -312,19 +321,226 @@ fn stops_before_a_tool_call_when_the_time_is_used() {
     let clock = now.clone();
     let mut client =
         ScriptedClient::new(vec![text("done"), calls(&[("c1", "wait"), ("c2", "wait")])]);
-    let err = autonomous()
+    let mut out = Vec::new();
+    let output = autonomous()
         .max_time(Some(Duration::from_secs(60)))
         .clock(move || clock.get())
         .success_check(Some("echo nope; exit 1".into()))
         .with_tools(vec![tool])
+        .debug(&mut out)
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    // The last final reply is the output, although its check failed.
+    assert_eq!(output, "done");
+    assert_eq!(waits.get(), 1);
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(
+            "did not finish in its time limit of 1m, the last error: exit status: 1\nnope"
+        ),
+        "{out}"
+    );
+}
+
+/// The user messages of `messages` that have the time warning.
+fn warnings(messages: &[Message]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::User(text) if text.contains("Time warning: ") => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn warns_the_model_once_when_ten_minutes_are_left() {
+    // Requests at 0, 11, 22 and 33 minutes of 40.
+    let (now, tool, _) = fake_clock(Duration::from_secs(11 * 60));
+    let clock = now.clone();
+    let mut client = ScriptedClient::new(vec![
+        call("c1", "wait"),
+        call("c2", "wait"),
+        call("c3", "wait"),
+        text("the best result"),
+    ]);
+    let action = ActionProgress::disabled();
+    let output = autonomous()
+        .max_time(Some(Duration::from_secs(40 * 60)))
+        .clock(move || clock.get())
+        .success_check(Some("true".into()))
+        .with_tools(vec![tool])
+        .progress(action.clone())
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    // The checks passed in time, so it is a normal success.
+    assert_eq!(output, "the best result");
+    assert!(!action.is_time_up());
+    assert_eq!(warnings(&client.conversations[2]), Vec::<&str>::new());
+    let last = warnings(&client.conversations[3]);
+    assert_eq!(last.len(), 1);
+    assert!(
+        last[0].starts_with(
+            "Time warning: about 7 minutes are left of your time limit of 40m. Save the best \
+             results"
+        ),
+        "{}",
+        last[0]
+    );
+}
+
+#[test]
+fn the_time_warning_joins_a_user_message_that_was_not_sent() {
+    let (now, tool, _) = fake_clock(Duration::from_secs(40));
+    let clock = now.clone();
+    let mut client = ScriptedClient::new(vec![call("c1", "wait"), text("one"), text("two")]);
+    // The check moves no clock, so the warning comes at step 2, and the
+    // message of the failed check has no second one.
+    autonomous()
+        .max_iterations(3)
+        .max_time(Some(Duration::from_secs(60)))
+        .clock(move || clock.get())
+        .success_check(Some(check_that_passes_after("warning-joins", 1)))
+        .with_tools(vec![tool])
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    assert_eq!(warnings(&client.conversations[2]).len(), 1);
+    assert!(warnings(&client.conversations[1])[0].contains("about 20 seconds are left"));
+
+    // The time is short at the first request: one user message has both.
+    let start = Instant::now();
+    let calls = Cell::new(0);
+    let mut client = ScriptedClient::new(vec![text("one")]);
+    autonomous()
+        .max_time(Some(Duration::from_secs(60)))
+        .clock(move || {
+            calls.set(calls.get() + 1);
+            start + Duration::from_secs(if calls.get() > 1 { 50 } else { 0 })
+        })
+        .success_check(Some("true".into()))
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    let users = client.user_messages();
+    assert_eq!(users.len(), 1);
+    assert!(
+        users[0].starts_with("fix it\n\nTime warning: "),
+        "{users:?}"
+    );
+}
+
+#[test]
+fn the_last_iteration_after_the_warning_is_time_up_and_not_a_failure() {
+    let (now, tool, _) = fake_clock(Duration::from_secs(40));
+    let clock = now.clone();
+    let mut client = ScriptedClient::new(vec![call("c1", "wait"), text("half done")]);
+    let action = ActionProgress::disabled();
+    let output = autonomous()
+        .max_iterations(1)
+        .max_time(Some(Duration::from_secs(60)))
+        .clock(move || clock.get())
+        .success_check(Some("exit 1".into()))
+        .with_tools(vec![tool])
+        .progress(action.clone())
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    assert_eq!(output, "half done");
+    assert!(action.is_time_up());
+}
+
+#[test]
+fn at_time_up_the_output_is_the_last_text_or_a_reply_that_matches_the_schema() {
+    let run = |replies: Vec<Reply>, schema: Option<OutputSchema>| {
+        let (now, tool, _) = fake_clock(Duration::from_secs(70));
+        let clock = now.clone();
+        autonomous()
+            .max_time(Some(Duration::from_secs(60)))
+            .clock(move || clock.get())
+            .success_check(Some("exit 1".into()))
+            .output_schema(schema)
+            .with_tools(vec![tool])
+            .run_with(&mut ScriptedClient::new(replies), "fix it", "")
+            .unwrap()
+    };
+    let said = |content: &str| Reply {
+        content: Some(content.into()),
+        ..call("c1", "wait")
+    };
+    let schema = || {
+        Some(OutputSchema {
+            name: "n".into(),
+            schema: serde_json::json!({"type": "object", "required": ["n"]}),
+        })
+    };
+    assert_eq!(
+        run(vec![said("I found two bugs.")], None),
+        "I found two bugs."
+    );
+    assert_eq!(run(vec![said("I found two bugs.")], schema()), "");
+    assert_eq!(
+        run(
+            vec![text("{\"n\": 1}"), text("no JSON"), said("I go on.")],
+            schema()
+        ),
+        "{\"n\": 1}"
+    );
+}
+
+#[test]
+fn a_compaction_repeats_the_time_warning() {
+    let (now, _, _) = fake_clock(Duration::ZERO);
+    let waited = now.clone();
+    let clock = now.clone();
+    let tool = Counter {
+        name: "wait",
+        result: Ok("x".repeat(4_000)),
+        calls: Rc::default(),
+        clock: Some((waited, Duration::from_secs(35))),
+    };
+    // Step 1, the summary, step 2 with the warning, the summary, step 3.
+    let mut client = ScriptedClient::new(vec![
+        call("c1", "wait"),
+        text("summary 1"),
+        Reply {
+            content: Some("x".repeat(4_000)),
+            ..Default::default()
+        },
+        text("summary 2"),
+        text("done"),
+    ]);
+    autonomous()
+        .max_iterations(3)
+        .max_context(Some(900))
+        .max_time(Some(Duration::from_secs(60)))
+        .clock(move || clock.get())
+        .success_check(Some(check_that_passes_after("warning-compaction", 1)))
+        .with_tools(vec![Box::new(tool)])
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    assert_eq!(warnings(client.conversations.last().unwrap()).len(), 1);
+}
+
+#[test]
+fn in_a_long_loop_a_used_time_still_fails_the_round() {
+    let (now, tool, _) = fake_clock(Duration::from_secs(70));
+    let clock = now.clone();
+    let mut client = ScriptedClient::new(vec![call("c1", "wait")]);
+    let action = ActionProgress::disabled();
+    let err = autonomous()
+        .max_time(Some(Duration::from_secs(60)))
+        .clock(move || clock.get())
+        .with_tools(vec![tool])
+        .progress(action.clone())
+        .round_limits(RoundLimits {
+            in_loop: true,
+            ..RoundLimits::default()
+        })
         .run_with(&mut client, "fix it", "")
         .unwrap_err();
     assert_eq!(
         err,
-        "`agent:autonomous` did not finish in its time limit of 1m, the last error: \
-         exit status: 1\nnope"
+        "`agent:autonomous` did not finish in its time limit of 1m"
     );
-    assert_eq!(waits.get(), 1);
+    assert!(!action.is_time_up());
 }
 
 #[test]

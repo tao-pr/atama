@@ -174,3 +174,25 @@ fn counts_blocked_calls_until_the_violation_limit() {
         "`agent:autonomous` made 2 tool calls that break its guardrails, the last reason: it pushes"
     );
 }
+
+#[test]
+fn the_time_warning_comes_when_ten_minutes_are_left() {
+    let start = Instant::now();
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    let warning = |max: u64, used: Duration| {
+        RunBudget::new(1, 10, None)
+            .with_time_limit(start, minutes(max))
+            .time_warning(start + used)
+    };
+    let second = Duration::from_secs(1);
+    assert_eq!(warning(30, minutes(20) - second), None);
+    assert_eq!(warning(30, minutes(20)), Some((minutes(10), minutes(30))));
+    assert_eq!(
+        warning(30, minutes(31)),
+        Some((Duration::ZERO, minutes(30)))
+    );
+    // Below 20 minutes, it comes at half of the limit.
+    assert_eq!(warning(6, minutes(3) - second), None);
+    assert_eq!(warning(6, minutes(3)), Some((minutes(3), minutes(6))));
+    assert_eq!(RunBudget::new(1, 10, None).time_warning(start), None);
+}

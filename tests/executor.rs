@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use atama::progress::ActionProgress;
 use atama::{
     ActionRunner, Actor, ActorRunner, DryRunner, Executor, JobOutcome, JobReport, TaskStatus,
     parse_job,
@@ -1027,4 +1028,110 @@ fn skip_if_exists_nonempty_skips_the_task_only_for_a_nonempty_file() {
         "log was:\n{log}"
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Runner where the actions `bash slow` use their time limit. An action
+/// `bash bad` fails.
+struct TimeUpRunner(Vec<(String, String)>);
+
+impl ActionRunner for TimeUpRunner {
+    fn run(&mut self, action: &Actor, input: &str) -> Result<String, String> {
+        self.run_reported(action, input, &ActionProgress::disabled())
+    }
+
+    fn run_reported(
+        &mut self,
+        action: &Actor,
+        input: &str,
+        progress: &ActionProgress,
+    ) -> Result<String, String> {
+        let name = action.to_string();
+        self.0.push((name.clone(), input.to_string()));
+        match name.as_str() {
+            "bash slow" => {
+                progress.mark_time_up();
+                Ok("partial".into())
+            }
+            "bash bad" => Err("broken".into()),
+            _ => Ok(input.to_string()),
+        }
+    }
+
+    fn run_parallel_reported(
+        &mut self,
+        actions: &[Actor],
+        input: &str,
+        _: Option<usize>,
+        progress: &[ActionProgress],
+    ) -> Vec<Result<String, String>> {
+        actions
+            .iter()
+            .zip(progress)
+            .map(|(action, handle)| {
+                handle.start();
+                self.run_reported(action, input, handle)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn time_up_goes_on_as_a_success_and_passes_the_output_on() {
+    let mut runner = TimeUpRunner(Vec::new());
+    let (report, log) = run(
+        "# Job\n## A\n- actions:\n  - bash slow\n  - bash save\n- if_fail: retry=2\n\
+         ## B\n- begin_if: task(A) succeed\n- actions:\n  - bash next\n\
+         ## C\n- begin_if: task(A) fail\n- actions:\n  - bash alert\n\
+         ## D\n- begin_if: task(A) succeed or fail\n- actions:\n  - bash report\n",
+        &mut runner,
+    );
+    assert_eq!(
+        statuses(&report),
+        [
+            TaskStatus::TimeUp,
+            TaskStatus::Succeeded,
+            TaskStatus::Skipped,
+            TaskStatus::Succeeded
+        ]
+    );
+    // No retry, and the job succeeds.
+    assert_eq!(report.tasks[0].attempts, 1);
+    assert!(report.succeeded());
+    assert!(log.contains("[A] time_up: "), "{log}");
+    assert!(!log.contains("[A] succeeded"), "{log}");
+    assert!(log.ends_with("job succeeded\n"), "{log}");
+    assert_eq!(
+        runner.0[1..3],
+        [
+            ("bash save".to_string(), "partial".to_string()),
+            ("bash next".to_string(), "partial".to_string())
+        ]
+    );
+}
+
+#[test]
+fn time_up_runs_the_if_succeed_hook() {
+    let (report, log) = run(
+        "# Job\n## A\n- actions:\n  - bash slow\n- if_fail: restart\n- if_succeed: die\n\
+         ## B\n- actions:\n  - bash next\n",
+        &mut TimeUpRunner(Vec::new()),
+    );
+    assert_eq!(report.outcome, JobOutcome::Died);
+    assert!(log.contains("[A] hook: die"), "{log}");
+}
+
+#[test]
+fn a_failed_action_wins_over_time_up() {
+    for (field, expected) in [("actions", "bash bad"), ("actions-parallel", "bash bad")] {
+        let (report, log) = run(
+            &format!("# Job\n## A\n- {field}:\n  - bash slow\n  - {expected}\n"),
+            &mut TimeUpRunner(Vec::new()),
+        );
+        assert_eq!(statuses(&report), [TaskStatus::Failed], "{log}");
+    }
+    let (report, _) = run(
+        "# Job\n## A\n- actions-parallel:\n  - bash slow\n  - bash ok\n",
+        &mut TimeUpRunner(Vec::new()),
+    );
+    assert_eq!(statuses(&report), [TaskStatus::TimeUp]);
 }

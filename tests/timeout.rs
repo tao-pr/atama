@@ -15,6 +15,7 @@ use atama::agent_loop_openai_compat::checks::{CheckResult, CommandCheck, FinalLo
 use atama::agent_loop_openai_compat::judge::Judge;
 use atama::agent_loop_openai_compat::tools::{Bash, Limited};
 use atama::agent_loop_openai_compat::{ChatClient, Message, Reply, Tool, ToolCall};
+use atama::progress::ActionProgress;
 
 fn in_ms(ms: u64) -> Option<Instant> {
     Some(Instant::now() + Duration::from_millis(ms))
@@ -168,15 +169,14 @@ fn the_time_limit_of_a_run_stops_a_long_bash_call() {
         conversations: Vec::new(),
     };
     let start = Instant::now();
-    let err = AgentToolLoop::new(AgentType::Autonomous)
+    let action = ActionProgress::disabled();
+    AgentToolLoop::new(AgentType::Autonomous)
         .max_steps(5)
         .max_time(Some(Duration::from_secs(1)))
+        .progress(action.clone())
         .run_with(&mut client, "task", "")
-        .unwrap_err();
-    assert_eq!(
-        err,
-        "`agent:autonomous` did not finish in its time limit of 1s"
-    );
+        .unwrap();
+    assert!(action.is_time_up());
     assert!(
         start.elapsed() < Duration::from_secs(4),
         "{:?}",
