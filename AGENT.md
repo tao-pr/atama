@@ -830,6 +830,8 @@ shows the actions and the agent lines of a task that runs, failed or used its
 time.
 
 - It colors by status with `printer::paint`, and shows the context in yellow at `CONTEXT_WARNING` (80%).
+- `elapsed_of_limit` adds the time limit of the agent to the time of its action, and of its task with one action and one attempt. The limit of a `foreach` is for each item, so `agent_lines` shows it.
+- `tool_lines` lists `AgentState::recent_tools`, which keeps the last `MAX_RECENT_TOOLS` (10) names, and numbers them from `tool_calls`.
 - `status_tree::unicode_allowed` reads `LC_ALL`, `LC_CTYPE` and `LANG`. Without UTF-8, the tree uses ASCII.
 - `--watch` prints again every `--interval` seconds until the status is not `running`, and clears the screen only on a terminal.
 

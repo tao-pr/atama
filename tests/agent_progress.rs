@@ -150,6 +150,7 @@ fn an_autonomous_run_reports_steps_iterations_tools_and_checks() {
     assert_eq!(agent["token_budget"], 1_000);
     assert_eq!(agent["tool_calls"], 2);
     assert_eq!(agent["last_tool"], "edit");
+    assert_eq!(agent["recent_tools"], serde_json::json!(["edit", "edit"]));
     assert_eq!(agent["time_limit_s"], 600);
     assert!(agent["context_tokens"].as_u64().unwrap() > 0);
     assert_eq!(agent["last_check"], "exit status: 1 / 3 tests failed");
@@ -343,5 +344,18 @@ fn a_used_time_limit_gives_the_status_time_up() {
         atama::progress::Status::parse("time_up"),
         Some(atama::progress::Status::TimeUp)
     );
+    remove_dir(&dir);
+}
+
+#[test]
+fn the_state_keeps_the_names_of_the_last_10_tool_calls() {
+    let (dir, progress, action) = running_action("recent-tools");
+    for number in 1..=12 {
+        action.tool_called(&format!("tool-{number}"));
+    }
+    let agent = agent_state(&progress);
+    assert_eq!(agent["tool_calls"], 12);
+    let expected: Vec<String> = (3..=12).map(|number| format!("tool-{number}")).collect();
+    assert_eq!(agent["recent_tools"], serde_json::json!(expected));
     remove_dir(&dir);
 }

@@ -479,10 +479,21 @@ Agent demo  running  5s  (run 20261130-221559-22688)
 ├── ✓ Prepare  0s
 ├── ▶ Inspect  5s
 │   └── ▶ agent:coder (mock)  5s
-│         step 3/8  tools 2 (last: bash)
+│         step 3/8  tools 2
+│           1st read
+│           2nd bash
 │         tokens 3.6k/50k  context 190/4.0k (5%)
 └── ○ Report  next
 ```
+
+If an agent has a time limit, the tree shows the elapsed time and the limit, as
+in `12m30s / 2h00m`. In a long loop, it is the limit of the whole loop. The task
+shows the limit too, if it has only this action and did not run again. In a
+`foreach`, the limit is for each item, so it is in the line of the step.
+
+The names of the tool calls are below the line of the step. After more than 10
+calls, the tree shows `...` and the last 10. In a long loop, the calls are those
+of the current round.
 
 Green is succeeded (`✓`), yellow is running (`▶`), time up (`◷`) or a context at its
 limit, red is failed (`✗`), and gray is pending (`○`), skipped (`-`) or
@@ -546,7 +557,8 @@ does not use is `null`:
   tokens of the conversation, the limit where the agent acts on it, and
   `context_window=` of the profile. `compactions` counts the summaries of
   the context.
-- `tool_calls` and `last_tool`.
+- `tool_calls`, `last_tool`, and `recent_tools`: the number of tool calls, the
+  name of the last one, and the names of the last 10, oldest first.
 - `last_check`: the last failure of a success check or of the output
   schema, on one line.
 - `time_limit_s`: `max_time=` in seconds. `session`: the session of a

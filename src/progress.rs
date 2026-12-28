@@ -29,7 +29,7 @@
 //! process no longer exists as `stale`, and it computes the elapsed time of
 //! each running item again.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,9 @@ pub const WRITE_INTERVAL: Duration = Duration::from_millis(500);
 
 /// The most characters of `last_check` in an [`AgentState`].
 pub const MAX_CHECK_CHARS: usize = 200;
+
+/// The most tool names of `recent_tools` in an [`AgentState`].
+pub const MAX_RECENT_TOOLS: usize = 10;
 
 /// The number of run directories that Atama keeps by default.
 pub const DEFAULT_KEEP_RUNS: usize = 20;
@@ -197,6 +200,8 @@ pub struct AgentState {
     /// The number of tool calls, and the name of the last tool.
     pub tool_calls: u32,
     pub last_tool: Option<String>,
+    /// The names of the last [`MAX_RECENT_TOOLS`] tool calls, oldest first.
+    pub recent_tools: VecDeque<String>,
     /// The last failure of a final check on one line, cut after
     /// [`MAX_CHECK_CHARS`] characters.
     pub last_check: Option<String>,
@@ -252,6 +257,7 @@ impl AgentState {
             "compactions": self.compactions,
             "tool_calls": self.tool_calls,
             "last_tool": self.last_tool,
+            "recent_tools": self.recent_tools,
             "last_check": self.last_check,
             "time_limit_s": self.time_limit_s,
             "session": self.session,
@@ -856,6 +862,10 @@ impl ActionProgress {
         self.agent(|agent| {
             agent.tool_calls += 1;
             agent.last_tool = Some(name.to_string());
+            if agent.recent_tools.len() == MAX_RECENT_TOOLS {
+                agent.recent_tools.pop_front();
+            }
+            agent.recent_tools.push_back(name.to_string());
         });
         self.usage(|usage| usage.tools.entry(name.to_string()).or_default().calls += 1);
     }
