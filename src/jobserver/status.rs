@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::{Map, Value, json};
@@ -23,7 +24,10 @@ pub struct JobStatus {
     pub id: String,
     pub trigger_at: Option<DateTime<FixedOffset>>,
     pub workdir: Option<String>,
+    /// The last start: a restart and a second attempt change it.
     pub started_at: Option<DateTime<FixedOffset>>,
+    /// The first start, from which `max_time:` counts.
+    pub first_started_at: Option<DateTime<FixedOffset>>,
     pub ended_at: Option<DateTime<FixedOffset>>,
     pub pid: Option<u32>,
     pub exit_code: Option<i32>,
@@ -32,9 +36,14 @@ pub struct JobStatus {
     /// 1 for the first attempt, and 2 after a retry or a requeue.
     pub attempt: u32,
     pub requeued_at: Option<DateTime<FixedOffset>>,
+    /// The seconds that the job waited in `pending/` after a requeue. They
+    /// do not count for `max_time:`.
+    pub requeue_wait_s: u64,
     pub cancelled_at: Option<DateTime<FixedOffset>>,
     /// `pending` or `running`: the state of the job at the cancel.
     pub was: Option<String>,
+    /// Whether the job failed because it used its `max_time:`.
+    pub timed_out: bool,
     pub state_dir: Option<String>,
     pub run_ids: Vec<String>,
 }
@@ -49,6 +58,25 @@ impl JobStatus {
         }
     }
 
+    /// Whether the job used the time limit `max_time` at `now`. The time
+    /// counts from the first start, without the wait after a requeue. A
+    /// status file of an older server has no `first_started_at`, so
+    /// `started_at` counts.
+    pub fn used_time(&self, max_time: Option<Duration>, now: DateTime<FixedOffset>) -> bool {
+        let start = self.first_started_at.or(self.started_at);
+        let (Some(max_time), Some(start)) = (max_time, start) else {
+            return false;
+        };
+        let used = u64::try_from((now - start).num_seconds()).unwrap_or(0);
+        used.saturating_sub(self.requeue_wait_s) >= max_time.as_secs()
+    }
+
+    /// Whether the server put the job back into `pending/` for its second
+    /// attempt, and the attempt did not start yet.
+    pub fn is_requeued(&self) -> bool {
+        self.requeued_at.is_some() && self.requeued_at == self.ended_at
+    }
+
     /// The JSON document of the record.
     pub fn to_json(&self) -> Value {
         let time = |time: &Option<DateTime<FixedOffset>>| time.map(timestamp);
@@ -58,14 +86,17 @@ impl JobStatus {
             "trigger_at": time(&self.trigger_at),
             "workdir": self.workdir,
             "started_at": time(&self.started_at),
+            "first_started_at": time(&self.first_started_at),
             "ended_at": time(&self.ended_at),
             "pid": self.pid,
             "exit_code": self.exit_code,
             "starts": self.starts,
             "attempt": self.attempt,
             "requeued_at": time(&self.requeued_at),
+            "requeue_wait_s": self.requeue_wait_s,
             "cancelled_at": time(&self.cancelled_at),
             "was": self.was,
+            "timed_out": self.timed_out,
             "state_dir": self.state_dir,
             "run_ids": self.run_ids,
         })
@@ -82,14 +113,21 @@ impl JobStatus {
             trigger_at: time(object, "trigger_at")?,
             workdir: string(object, "workdir")?,
             started_at: time(object, "started_at")?,
+            first_started_at: time(object, "first_started_at")?,
             ended_at: time(object, "ended_at")?,
             pid: number(object, "pid")?,
             exit_code: number(object, "exit_code")?,
             starts: number(object, "starts")?.unwrap_or(0),
             attempt: number(object, "attempt")?.unwrap_or(1),
             requeued_at: time(object, "requeued_at")?,
+            requeue_wait_s: number(object, "requeue_wait_s")?.unwrap_or(0),
             cancelled_at: time(object, "cancelled_at")?,
             was: string(object, "was")?,
+            timed_out: match object.get("timed_out") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => return Err("`timed_out` is not true or false".to_string()),
+            },
             state_dir: string(object, "state_dir")?,
             run_ids: match object.get("run_ids") {
                 None | Some(Value::Null) => Vec::new(),

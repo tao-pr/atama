@@ -425,7 +425,8 @@ pub fn parse_duration(value: &str) -> Result<Duration, String> {
         .ok()
         .filter(|count| *count > 0)
         .ok_or_else(invalid)?;
-    Ok(Duration::from_secs(count * seconds))
+    let seconds = count.checked_mul(seconds).ok_or_else(invalid)?;
+    Ok(Duration::from_secs(seconds))
 }
 
 /// Writes a duration as `max_time=` reads it: in hours, minutes or seconds,

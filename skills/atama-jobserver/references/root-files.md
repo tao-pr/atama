@@ -25,6 +25,7 @@ starts with `#` is a comment.
 at: 2026-12-14 02:00
 workdir: /Users/me/code/reports
 max_restarts: 3
+max_time: 2h
 on_failed_job: retry
 args: --debug --keep-runs 5
 ```
@@ -34,14 +35,14 @@ args: --debug --keep-runs 5
 | `at` | required | The trigger time, in the formats of `submit --at`. |
 | `workdir` | the directory of the server | An absolute path. |
 | `max_restarts` | `3` | The most restarts after a lost process. |
+| `max_time` | no limit | The time limit of the job from its first start, as `90s`, `20m` or `2h`. |
 | `on_failed_job` | the value of the server | `ignore`, `retry` or `requeue`. |
 | `args` | none | More flags for `atama run`: `--debug`, `--keep-runs <n>` or `--dry-run`. |
 
-`submit` has no flag for `max_restarts` and `args`. To set them, do these
-steps:
+`submit` has no flag for `args`. To set it, do these steps:
 
 1. Submit the job with a trigger time that is far enough in the future.
-2. Add the lines to `pending/<id>.schedule`.
+2. Add the line to `pending/<id>.schedule`.
 3. Change `at:` to the real trigger time.
 
 Do not use `--at now` for this, because the server can start the job before
@@ -76,19 +77,22 @@ Each job has these fields. A field without a value is `null`:
 | --- | --- |
 | `id`, `title`, `folder`, `file` | The job and its file. |
 | `problem` | The reason why a pending job cannot start. |
-| `trigger_at`, `started_at`, `ended_at` | Times with an offset. |
+| `trigger_at`, `started_at`, `ended_at` | Times with an offset. `started_at` is the last start. |
+| `first_started_at` | The first start, from which `max_time` counts. |
 | `elapsed_s` | The seconds that the job ran. |
 | `exit_code` | `null` if the job runs, or if a new server took over the job. |
 | `starts` | The starts in this attempt: 1, and 1 more for each restart. |
 | `attempt` | 2 after a retry or a requeue, else 1. |
 | `requeued_at`, `cancelled_at` | The time of the requeue or the cancel. |
 | `was` | `pending` or `running`: the state of the job at its cancel. |
+| `timed_out` | `true` if the job failed because it used its `max_time`. |
 | `pid` | The process of the job. |
 
 `ps --json` adds `task`, `action` and `run`, the full state of the run.
 
 The status file `<id>.status.json` has most of these fields, and also
-`workdir`, `state_dir` and `run_ids`.
+`workdir`, `state_dir`, `run_ids` and `requeue_wait_s`, the seconds in
+`pending/` after a requeue.
 
 `atama status` also shows a run of a job, if you give it the state directory:
 
@@ -107,7 +111,8 @@ At its start, the server looks at each job in `running/`:
 1. If its process still runs, the server watches it until it ends.
 2. If its process is gone and the run succeeded, the job goes to `done/`.
 3. If it has a cancel request, it goes to `cancelled/`.
-4. Else, the server starts the job again from the first task, at most
+4. If it used its `max_time`, it goes to `failed/`.
+5. Else, the server starts the job again from the first task, at most
    `max_restarts` times. With `--ignore-failed-jobs`, the job goes to
    `failed/`.
 

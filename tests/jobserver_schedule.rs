@@ -93,6 +93,22 @@ fn fails_on_an_invalid_line() {
             "line 3: `max_restarts` is set twice",
         ),
         (
+            "at: now\nmax_time: 2 days",
+            "line 2: `max_time: 2 days` is not a duration, expected a positive number and a unit",
+        ),
+        (
+            "at: now\nmax_time: 99999999999999999999h",
+            "line 2: `max_time: 99999999999999999999h` is not a duration",
+        ),
+        (
+            "at: now\nmax_time: 9999999999999999999h",
+            "line 2: `max_time: 9999999999999999999h` is not a duration",
+        ),
+        (
+            "at: now\nmax_time: 1h\nmax_time: 2h",
+            "line 3: `max_time` is set twice",
+        ),
+        (
             "at: now\non_failed_job: again",
             "line 2: `on_failed_job: again` is not `ignore`, `retry` or `requeue`",
         ),
@@ -115,6 +131,7 @@ fn to_text_reads_back() {
     let mut schedule = Schedule::new(At::Time(time("2026-12-14T02:00:00+01:00")));
     schedule.workdir = Some(PathBuf::from("/Users/me/my code"));
     schedule.max_restarts = 1;
+    schedule.max_time = Some(std::time::Duration::from_secs(5400));
     schedule.on_failed_job = Some(OnFailedJob::Ignore);
     schedule.args = vec![
         "--debug".into(),

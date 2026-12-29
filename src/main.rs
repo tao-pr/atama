@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use atama::agent_loop_openai_compat::agent_options::parse_duration;
 use atama::jobserver::{self, Root};
 use atama::progress::{self, DEFAULT_KEEP_RUNS};
 use atama::{
@@ -187,6 +188,23 @@ struct SubmitArgs {
     /// server for this job
     #[arg(long, value_parser = jobserver::OnFailedJob::parse)]
     on_failed_job: Option<jobserver::OnFailedJob>,
+
+    /// The time limit of the job, as 90s, 20m or 2h. It counts from the first
+    /// start, with each restart and the second attempt. Then the server stops
+    /// the job, and the job goes to failed/. The default is no limit
+    #[arg(long, value_parser = parse_max_time)]
+    max_time: Option<Duration>,
+
+    /// The most restarts of the job after its process is lost. The default
+    /// is 3
+    #[arg(long)]
+    max_restarts: Option<u32>,
+}
+
+/// Reads the value of `--max-time`.
+fn parse_max_time(value: &str) -> Result<Duration, String> {
+    parse_duration(value)
+        .map_err(|_| "expected a positive number and a unit, as in 90s, 20m or 2h".to_string())
 }
 
 #[derive(Args, Debug)]
@@ -428,7 +446,11 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
                 &args.job_file,
                 &args.at,
                 &workdir,
-                args.on_failed_job,
+                &jobserver::submit::SubmitOptions {
+                    on_failed_job: args.on_failed_job,
+                    max_time: args.max_time,
+                    max_restarts: args.max_restarts,
+                },
                 now,
             ) {
                 Ok(submitted) => {

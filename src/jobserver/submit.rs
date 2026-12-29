@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
 
@@ -25,6 +26,19 @@ pub struct Submitted {
     pub warnings: Vec<ParseWarning>,
 }
 
+/// The options of a job that `submit` writes to its schedule file. `None`
+/// leaves the key out, so the job gets the default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubmitOptions {
+    /// `on_failed_job:`, which overrides the value of the server for this
+    /// job.
+    pub on_failed_job: Option<OnFailedJob>,
+    /// `max_time:`, the time limit of the job.
+    pub max_time: Option<Duration>,
+    /// `max_restarts:`, the most restarts after a lost process.
+    pub max_restarts: Option<u32>,
+}
+
 /// Puts the job of `job_file` into the queue of `root`, with the trigger
 /// time `at` and the working directory `workdir`:
 ///
@@ -38,14 +52,14 @@ pub struct Submitted {
 ///    a job.
 ///
 /// `at` is a value of `at:`. `now` becomes the time `now`, so that the
-/// schedule file has the time of the submit. `on_failed_job` goes to the
-/// schedule file, and overrides the value of the server for this job.
+/// schedule file has the time of the submit. `options` goes to the schedule
+/// file.
 pub fn submit(
     root: &Root,
     job_file: &Path,
     at: &str,
     workdir: &Path,
-    on_failed_job: Option<OnFailedJob>,
+    options: &SubmitOptions,
     now: DateTime<FixedOffset>,
 ) -> Result<Submitted, String> {
     let text = fs::read_to_string(job_file)
@@ -84,7 +98,9 @@ pub fn submit(
 
     let mut schedule = Schedule::new(at);
     schedule.workdir = Some(workdir);
-    schedule.on_failed_job = on_failed_job;
+    schedule.on_failed_job = options.on_failed_job;
+    schedule.max_time = options.max_time;
+    schedule.max_restarts = options.max_restarts.unwrap_or(schedule.max_restarts);
     let comments = [
         format!("atama jobserver submit, {}", timestamp(now)),
         format!("job file: {}", job_file.display()),

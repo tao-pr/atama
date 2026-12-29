@@ -101,9 +101,13 @@ one `<key>: <value>` line for each setting, and only `at` is necessary:
 at: 2026-12-14T02:00:00+01:00
 workdir: /Users/me/code/docs
 max_restarts: 3
+max_time: 2h
 on_failed_job: retry
 args: --keep-runs 5
 ```
+
+`submit` has a flag for each line except `args`: `--at`, `--workdir`,
+`--max-restarts`, `--max-time` and `--on-failed-job`.
 
 You can also copy a job file and write its schedule file by hand. Write the job
 file first, and name it with the job ID of its title.
@@ -176,7 +180,45 @@ A job goes to `failed/` without a second attempt in these cases:
 
 - The job cannot start, for example because its `workdir` is missing. A second start fails in the same way.
 - You moved the job file out of `running/` while the job ran.
+- The job used its time limit (see [Time limit of a job](#time-limit-of-a-job)).
 - A requeue cannot move the job to `pending/`, for example because a file with the same name is there. The log of the job names the error.
+
+## Time limit of a job
+
+```sh
+atama jobserver submit report.md --at now --max-time 2h --max-restarts 0
+```
+
+`--max-time` limits the time of the whole job, as `90s`, `20m` or `2h`. Without
+it, a job has no time limit. The time starts at the first start of the job:
+
+- Each restart and the second attempt use the same time. They do not get new time.
+- The time in `pending/` does not count, also after a requeue.
+- The clock of the system counts, so the time while the Mac sleeps counts too.
+
+At the first tick after the limit, the server sends `SIGTERM` to the process
+group of the job, as for a cancel. If the job still runs 30 seconds later, the
+server sends `SIGKILL`. The job then goes to `failed/`:
+
+- Its status file and `list --json` have `timed_out: true`, and `list` shows `143, timed out` in the column `EXIT`.
+- Its log has the lines `time limit of 2h, SIGTERM to the process group <pid>` and `exit 143 after 2h00m, timed out`.
+- It gets no restart and no second attempt, also with `on_failed_job: retry`.
+
+Some jobs reach the limit in a special case:
+
+- A job that ends with exit status 0 goes to `done/`, also if it ends at the moment of the signal.
+- A cancelled job goes to `cancelled/`, also if it used its time.
+- If no server ran at the limit, the next server stops the job at its start. It does not start a lost job again after the limit.
+- To run the job again, submit it again. It then gets its whole time.
+
+The server reads `max_time:` when the job starts, so a change of the schedule
+file does not change a job that runs. After a `SIGKILL`, a command that the job
+started can still run, because Atama had no time to stop it.
+
+`max_time=` of an `autonomous` agent is a different limit. At its end, only the
+agent stops, and the job goes on (see [Time limit](ACTIONS.md#time-limit)).
+Set `--max-time` higher than the sum of the limits of the agents, so that the
+job can finish and write its results.
 
 ## Cancel a job
 
@@ -233,7 +275,7 @@ does the same for a job file that you put into `running/` yourself:
 The server restarts a lost job up to `max_restarts:` times (default 3), and then
 moves it to `failed/`. A restart is not an attempt, so the job still gets its
 retry. To restart no lost job, give `--ignore-failed-jobs` or set
-`ignore_failed_job: true`.
+`ignore_failed_job: true`. For one job, give `--max-restarts 0` to `submit`.
 
 A restart or a second attempt runs the whole job again. Use `skip_if:` for tasks
 whose work must not run twice.

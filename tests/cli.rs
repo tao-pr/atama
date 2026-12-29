@@ -1331,6 +1331,66 @@ fn jobserver_gives_a_failed_job_its_second_attempt() {
     }
 }
 
+/// A real server stops a job at its `--max-time`, with the process that the
+/// job started.
+#[cfg(unix)]
+#[test]
+fn jobserver_stops_a_job_at_its_time_limit() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-max-time",
+        "# Long job\n\n## Step\n\n- actions:\n  - bash ./long.sh\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    let workdir = dir.display().to_string();
+    let script = dir.join("long.sh");
+    fs::write(&script, "#!/bin/bash\necho $$ > pid\nexec sleep 60\n").unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&script, executable).unwrap();
+    let mut submit = vec!["--root", &root, "submit", &job, "--at", "now"];
+    submit.extend(["--workdir", &workdir, "--max-restarts", "0", "--max-time"]);
+
+    let output = run_jobserver(&[&submit[..], &["2"]].concat());
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("expected a positive number and a unit, as in 90s, 20m or 2h"),
+        "{text}"
+    );
+
+    submit.extend(["2s", "--on-failed-job", "retry"]);
+    assert!(run_jobserver(&submit).status.success());
+    let mut server = start_server(&root, &["--poll", "1s"]);
+    let failed = root_dir.join("failed");
+    wait_until("the job is in failed/", || {
+        names(&failed).iter().any(|name| name.ends_with(".md"))
+    });
+    let pid = fs::read_to_string(dir.join("pid")).unwrap();
+    let alive = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!alive, "the process {pid} of the job still runs");
+
+    let output = run_jobserver(&["--root", &root, "list", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entry = &json["failed"][0];
+    assert_eq!(entry["timed_out"], true, "{entry}");
+    assert_eq!(entry["attempt"], 1, "{entry}");
+    let output = run_jobserver(&["--root", &root, "logs", "long-job"]);
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        log.contains("time limit of 2s, SIGTERM to the process group"),
+        "{log}"
+    );
+    assert!(log.contains(", timed out"), "{log}");
+    assert!(!log.contains("SIGKILL"), "{log}");
+    run_jobserver(&["--root", &root, "stop"]);
+    server.0.wait().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn jobserver_runs_the_queue_until_stop() {

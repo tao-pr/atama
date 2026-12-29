@@ -95,6 +95,7 @@ impl Entry {
             "status_file": status.is_some(),
             "trigger_at": time(self.trigger.or(status.and_then(|s| s.trigger_at))),
             "started_at": time(status.and_then(|s| s.started_at)),
+            "first_started_at": time(status.and_then(|s| s.first_started_at)),
             "ended_at": time(status.and_then(|s| s.ended_at)),
             "elapsed_s": self.elapsed(now),
             "starts": status.map(|s| s.starts),
@@ -104,6 +105,7 @@ impl Entry {
             "requeued_at": time(status.and_then(|s| s.requeued_at)),
             "cancelled_at": time(status.and_then(|s| s.cancelled_at)),
             "was": status.and_then(|s| s.was.clone()),
+            "timed_out": status.map(|s| s.timed_out),
         })
     }
 }
@@ -529,12 +531,17 @@ pub fn render(
     let rows = newest(&listing.failed)
         .iter()
         .map(|entry| {
-            let exit = entry.status.as_ref().and_then(|status| status.exit_code);
+            let status = entry.status.as_ref();
+            let exit = status.and_then(|status| status.exit_code);
+            let exit = match status.is_some_and(|status| status.timed_out) {
+                true => format!("{}, timed out", or_dash(exit)),
+                false => or_dash(exit),
+            };
             let cells = vec![
                 entry.id.clone(),
                 short_time(entry.ended()),
                 took(entry),
-                or_dash(exit),
+                exit,
             ];
             (cells, note(entry, true))
         })

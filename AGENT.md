@@ -906,8 +906,8 @@ the job file is the state of the job.
 - `write_new` never replaces a file. `write_atomic` writes a `.tmp` file and renames it.
 
 `schedule.rs` has `Schedule` and `At`. `Schedule::parse` reads the
-`<key>: <value>` lines `at`, `workdir`, `max_restarts`, `on_failed_job` and
-`args`, and `Schedule::to_text` writes them. `args:` uses `split_quoted` of
+`<key>: <value>` lines `at`, `workdir`, `max_restarts`, `max_time`,
+`on_failed_job` and `args`, and `Schedule::to_text` writes them. `args:` uses `split_quoted` of
 `src/parser.rs`.
 
 `status.rs` has `JobStatus`, the status file `<id>.status.json`. A missing field
@@ -940,7 +940,7 @@ plus the signal for a process that a signal stopped.
 - The `Processes` trait has `alive` and `command`, and `SystemProcesses` runs `ps -o command= -p <pid>`.
 - `newest_run` reads the newest `state.json` in `runs/<id>/`. It skips a run that started before the job, because it belongs to an earlier job with the same ID.
 - `examine` gives a `Found`: `Adopt` if the process exists, its command line names `running/<id>.md`, and the run names no other PID. Else `Succeeded` or `Lost`.
-- The `Signaler` trait (`terminate_group`) and `SystemSignaler` send `SIGTERM` to the process group `-<pid>`. It refuses PID 0 and 1, because `kill(-1)` reaches each process of the user, and the sample root has jobs with PID 1.
+- The `Signaler` trait (`terminate_group` and `kill_group`) and `SystemSignaler` send `SIGTERM` or `SIGKILL` to the process group `-<pid>`. It refuses PID 0 and 1, because `kill(-1)` reaches each process of the user, and the sample root has jobs with PID 1.
 
 ### The main loop
 
@@ -950,7 +950,7 @@ plus the signal for a process that a signal stopped.
 
 1. `reap` the jobs that ended. It finds all of them first and then ends them, so that a job that a retry starts again is not asked in the same tick.
 2. `check_running`. It moves each file to the folder of its job file between `pending/` and `running/` (`follow`), and calls `recover` for each job file in `running/` that the server does not know.
-3. `cancel_requested` (see "Cancel").
+3. `cancel_requested` (see "Cancel"), and then `stop_timed_out` (see "Time limit of a job").
 4. `start_due`: start the due jobs of `pending/` while fewer than `max_jobs_running` run.
 5. At the first tick and then every `CLEAN_INTERVAL` (one hour of the server clock), `clean`.
 
@@ -1003,6 +1003,20 @@ left `running/`. Else `attempt` becomes 2 and `starts` 0:
 
 Diagram 7 of `plans/job-server-queue-diagrams.html` and
 `docs/images/jobserver-job-end.svg` draw this path.
+
+### Time limit of a job
+
+`max_time:` of the schedule file becomes `Schedule::max_time`, and a
+`RunningJob` keeps it from its start or its adoption. `JobStatus::used_time`
+compares it with the time since `first_started_at`, without `requeue_wait_s`.
+
+- `launch` sets `first_started_at` only once, so a restart and a second attempt keep it.
+- `start` sets `requeue_wait_s` for a requeued job (`JobStatus::is_requeued`). For each other pending job, it starts the time again.
+- `stop_timed_out` sets `timed_out`, writes the status file, and sends `SIGTERM`. After `KILL_WAIT` (30 seconds), it sends `SIGKILL`.
+- `fail` and `restart` send a job that used its time to `failed/`. `finish` keeps `timed_out` only for `failed/`, so a success and a cancel win.
+
+The time of the `SIGTERM` is only in memory. A new server that adopts the job
+sends `SIGTERM` again, and waits again for `KILL_WAIT`.
 
 ### Cancel
 
@@ -1098,6 +1112,7 @@ The builder methods `clock`, `echo`, `JobServer::signaler` and
 
 - `tests/jobserver.rs` runs the loop with the fakes, and `ProcessLauncher` with the `atama` binary of the build.
 - `tests/jobserver_recover.rs` tests the recovery, `tests/jobserver_failed.rs` tests `on_failed_job`, and `tests/jobserver_cancel.rs` tests the cancel.
+- `tests/jobserver_timeout.rs` tests the time limit of a job.
 - `tests/jobserver_logs.rs` runs `follow` with a fake sleep that moves the job.
 - `tests/jobserver_clean.rs` makes directories read-only to test the errors, and skips that test as the root user.
 - The other modules have `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`, `tests/jobserver_status.rs`, `tests/jobserver_submit.rs`, `tests/jobserver_view.rs`, `tests/jobserver_config.rs`, `tests/jobserver_lock.rs`, `tests/jobserver_ps.rs` and `tests/jobserver_summary.rs`.

@@ -655,7 +655,7 @@ To try the read-only commands without a server, use the sample root:
 | --- | --- |
 | `atama <job.md>`, `atama run <job.md>` | Runs a job. Flags: `--dry-run`, `--debug`, `--keep-runs <n>`. |
 | `atama status` | Shows the state of a run in this directory. Flags: `--tree`, `--watch`, `--interval`, `--run <id>`, `--list`. |
-| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--on-failed-job <value>`. |
+| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--max-time <duration>`, `--max-restarts <n>`, `--on-failed-job <value>`. |
 | `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |

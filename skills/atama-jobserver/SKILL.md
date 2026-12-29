@@ -106,7 +106,8 @@ The server never deletes the jobs of `failed/`.
 ## Submit a job
 
 ```sh
-atama jobserver submit <job.md> --at <time> [--workdir <dir>] [--on-failed-job <value>]
+atama jobserver submit <job.md> --at <time> [--workdir <dir>] [--max-time <duration>] \
+  [--max-restarts <n>] [--on-failed-job <value>]
 ```
 
 - `--at` is required: `now`, a local time as `"2026-12-14 02:00"`, or a time
@@ -114,6 +115,12 @@ atama jobserver submit <job.md> --at <time> [--workdir <dir>] [--on-failed-job <
   at once.
 - `--workdir` is the directory in which the job runs. The default is the
   current directory. The relative paths in the job file start there.
+- `--max-time` is the time limit of the whole job, as `90s`, `20m` or `2h`. It
+  counts from the first start, with each restart and the second attempt. At
+  the limit, the server stops the job, and the job goes to `failed/` with
+  `timed_out: true`. The default is no limit.
+- `--max-restarts` is the most restarts after the process of the job is lost.
+  The default is 3. Give 0 for a job that must not start again.
 - `--on-failed-job` replaces the value of the server for this job. Give
   `ignore` for a job that must not run twice, for example one that sends an
   email.
@@ -278,7 +285,8 @@ A job fails if its exit status is not 0. Then `on_failed_job` decides:
 
 A job gets at most one second attempt. Each attempt runs the whole job
 again, from its first task. A job that cannot start, for example because its
-`workdir` is missing, goes to `failed/` at once.
+`workdir` is missing, goes to `failed/` at once. A job that used its
+`--max-time` also gets no second attempt, and `list` shows `timed out`.
 
 To find the reason, do these steps:
 
@@ -314,8 +322,8 @@ atama jobserver submit "$root/failed/$base.md" --at now --workdir "$dir"
 ## Change a pending job
 
 To change the trigger time, edit `at:` in `pending/<id>.schedule`. The
-server reads the file again at each look. The same file holds `max_restarts`
-and `args`, which `submit` has no flag for. See
+server reads the file again at each look. The same file holds `max_time`,
+`max_restarts` and `args`. `submit` has no flag for `args`. See
 [references/root-files.md](references/root-files.md).
 
 To change the tasks of a pending job, cancel it, and submit the new file.
