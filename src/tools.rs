@@ -31,7 +31,7 @@ mod web_search;
 pub use approval::{Approval, Approver, Autonomy, DenyApprover, OnAsk, PromptApprover};
 pub use bash::Bash;
 pub use files::{ListFiles, ReadFile, WriteFile};
-pub use limited::{DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES, Limited};
+pub use limited::{DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES, Limited, TotalCalls};
 pub use registry::{TOOL_NAMES, tool_by_name};
 pub use web_search::WebSearch;
 

@@ -135,6 +135,10 @@ pub trait ChatClient {
     ) -> Result<Reply, String> {
         self.chat(messages, &[])
     }
+
+    /// Sets the end of the time limit of the run. A request that still waits
+    /// at this time ends with an error. The default does nothing.
+    fn set_deadline_time(&mut self, _deadline_time: Option<Instant>) {}
 }
 
 /// Runs one agent of a given type until it finishes its work.
@@ -892,6 +896,10 @@ impl<'a> AgentToolLoop<'a> {
         // The index of the check that failed last, and its error.
         let mut last_failure: Option<(usize, String)> = None;
         let mut judge_client = self.judge_client.take();
+        client.set_deadline_time(deadline_time);
+        if let Some(judge_client) = &mut judge_client {
+            judge_client.set_deadline_time(deadline_time);
+        }
 
         // Number of messages that earlier requests already sent.
         let mut sent = 0;
@@ -947,7 +955,19 @@ impl<'a> AgentToolLoop<'a> {
                             OnContextFull::Compact
                                 if compactions < self.context.max_compactions =>
                             {
-                                *messages = self.compact(client, &prompt, messages, budget, &at)?;
+                                match self.compact(client, &prompt, messages, budget, &at) {
+                                    Ok(compacted) => *messages = compacted,
+                                    Err(error) => {
+                                        return self.request_failed(
+                                            error,
+                                            budget,
+                                            &checks,
+                                            last_failure,
+                                            best,
+                                            warned,
+                                        );
+                                    }
+                                }
                                 // The summary is the only new message of the request.
                                 sent = 2;
                                 last_prompt = None;
@@ -978,7 +998,20 @@ impl<'a> AgentToolLoop<'a> {
                                 return Err(self.stop_error(&reason, &checks, last_failure));
                             }
                             OnContextFull::Handoff => {
-                                let summary = self.summarize(client, &prompt, messages, budget)?;
+                                let summary =
+                                    match self.summarize(client, &prompt, messages, budget) {
+                                        Ok(summary) => summary,
+                                        Err(error) => {
+                                            return self.request_failed(
+                                                error,
+                                                budget,
+                                                &checks,
+                                                last_failure,
+                                                best,
+                                                warned,
+                                            );
+                                        }
+                                    };
                                 self.progress.agent_event(
                                     "handoff",
                                     serde_json::json!({"context_tokens": used, "limit": limit}),
@@ -1062,7 +1095,12 @@ impl<'a> AgentToolLoop<'a> {
                 ));
             }
             sent = messages.len();
-            let mut reply = client.chat(messages, &self.tools)?;
+            let mut reply = match client.chat(messages, &self.tools) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    return self.request_failed(error, budget, &checks, last_failure, best, warned);
+                }
+            };
             last_prompt = reply.prompt_tokens.map(|tokens| (tokens, messages.len()));
             if reply.tool_calls.is_empty()
                 && !self.tool_names().is_empty()
@@ -1136,6 +1174,12 @@ impl<'a> AgentToolLoop<'a> {
                     serde_json::json!({"check": check, "error": error}),
                     |agent| agent.set_last_check(&error),
                 );
+                // The end of the time can stop a check or its judge. This is
+                // not the end of the iterations.
+                if let Err(reason) = budget.check_time((self.clock)()) {
+                    let error = self.stop_error(&reason, &checks, Some((index, error)));
+                    return self.stop(&reason, error, best, warned);
+                }
                 if checks[index].ends_iteration() {
                     match budget.next_iteration() {
                         Ok(iteration) => {
@@ -1187,6 +1231,14 @@ impl<'a> AgentToolLoop<'a> {
                         budget
                             .add_tokens(tokens)
                             .map_err(|reason| reason.message(&self.label()))?;
+                    }
+                    // A guard that has no time to answer blocks the call, but
+                    // the call is not a violation.
+                    if blocked.is_some()
+                        && let Err(reason) = budget.check_time((self.clock)())
+                    {
+                        let error = self.stop_error(&reason, &checks, last_failure);
+                        return self.stop(&reason, error, best, warned);
                     }
                     if let Some(reason) = blocked {
                         self.progress.tool_denied(&call.name);
@@ -1273,6 +1325,26 @@ impl<'a> AgentToolLoop<'a> {
                 });
             }
         }
+    }
+
+    /// The end of a run whose model request failed with `error`. If the time
+    /// of the run is used, the request stopped at the deadline (see
+    /// [`ChatClient::set_deadline_time`]), and the run ends as in
+    /// [`AgentToolLoop::stop`]. Else the run fails with `error`.
+    fn request_failed(
+        &mut self,
+        error: String,
+        budget: &RunBudget,
+        checks: &[Box<dyn FinalLoopCheck>],
+        last_failure: Option<(usize, String)>,
+        best: BestOutput,
+        warned: bool,
+    ) -> Result<String, String> {
+        let Err(reason) = budget.check_time((self.clock)()) else {
+            return Err(error);
+        };
+        let stopped = self.stop_error(&reason, checks, last_failure);
+        self.stop(&reason, format!("{stopped}: {error}"), best, warned)
     }
 
     /// The end of a run that stops for `reason` with `error`.

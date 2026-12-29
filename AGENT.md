@@ -353,6 +353,16 @@ At the deadline, `actor::run_process` kills the whole process group of the
 command with `SIGKILL`, child processes included. It fails with "`<cmd>` stopped
 after <n>s, because the time limit of the run is used".
 
+`run_with` also gives the deadline to the clients of the model and of the judge
+with `ChatClient::set_deadline_time`. `OpenAiClient` then limits each request to
+the time that is left, and closes the connection at the deadline. The judge of a
+long loop and the judge of a Claude agent get their deadline in the same way.
+
+If a model request fails, `AgentToolLoop::request_failed` looks at the time. If
+the time is used, the run ends as in `stop`, else it fails with the error. A
+success check or a guard that ends after the deadline also ends the run with
+`stop`, not as a failed iteration or a violation.
+
 At the end of the time, `AgentToolLoop::stop` returns the best output as `Ok`
 and calls `ActionProgress::mark_time_up`. `ActionProgress` keeps this mark also
 without a run directory, and the executor reads it for `TaskStatus::TimeUp`
@@ -366,7 +376,8 @@ see a success.
 
 The debug headers name the iteration, as in `iteration 2 step 3`, if a run has
 more than one. With a time limit, the request header shows the used time, as in
-`41s of 30m`. Tests are in `tests/autonomous.rs` and `tests/timeout.rs`.
+`41s of 30m`. Tests are in `tests/autonomous.rs`,
+`tests/timeout.rs` and `tests/request_deadline.rs`.
 
 ### Judges of the `autonomous` agent
 
@@ -551,8 +562,10 @@ fails on them.
 - `parse_action` uses `budget_block::resolve` to put the block of `budget=<name>` into `Actor::AgentTool::budget_block`.
 - `run_loop_with_env` reads `BudgetBlock::merge`: the options of the block, then those of the action, so an option of the action wins.
 - `BudgetBlock::make_tools` makes the tools of `tools:`, each in a `Limited`, and they replace the default tools.
+- `max_total_calls=` of a tool becomes a `TotalCalls` (`src/tools/limited.rs`), a limit with a shared counter. The clones of the block in the actions use the same counter, which starts at 0 each time `parse_job` reads the job.
 
-Tests are in `tests/budget_block.rs`.
+Tests are in `tests/budget_block.rs`, and `tests/budget_total.rs` runs a whole
+job with `max_total_calls=`.
 
 ### Token budget
 
@@ -1144,7 +1157,8 @@ from the `TAVILY_API_KEY` environment variable, and goes out as a bearer token.
 
 - `SearchConfig::from_params` reads the options and the query of an action.
 - `SearchConfig::request_body` makes the JSON body, with only the options that are set.
-- `SearchConfig::search` sends the request and returns the response body unchanged.
+- `SearchConfig::search` sends the request and returns the response body unchanged. It fails after `SEARCH_TIME_LIMIT` (30 seconds).
+- `SearchConfig::search_within` does the same with another time limit. The `web_search` tool uses it to stop at the deadline of the run.
 
 Three callers use it:
 

@@ -592,3 +592,24 @@ fn web_search_cuts_a_long_result() {
     let result = tool.call(&json!({"query": "rust"})).unwrap();
     assert!(result.ends_with("characters]"), "{result}");
 }
+
+#[test]
+fn web_search_stops_at_the_deadline_of_the_run() {
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Through `Limited`, as in an agent.
+    let search = WebSearch::new(&url, tavily_env);
+    let mut tool = Limited::new(Box::new(search), Some(5), Some(5));
+    let start = Instant::now();
+    tool.set_deadline_time(Some(start + Duration::from_millis(300)));
+    let err = tool.call(&json!({"query": "rust"})).unwrap_err();
+    assert_eq!(
+        err,
+        format!("the search at `{url}/search` did not answer in 1s")
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let err = tool.call(&json!({"query": "rust"})).unwrap_err();
+    assert_eq!(err, "the time limit of the run is used");
+}

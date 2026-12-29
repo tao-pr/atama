@@ -352,10 +352,11 @@ impl<'a> ClaudeAgentRun<'a> {
                 OnAsk::Prompt => Rc::new(RefCell::new(PromptApprover::new())),
                 OnAsk::Deny => Rc::new(RefCell::new(DenyApprover)),
                 OnAsk::Judge => {
-                    let client = self
+                    let mut client = self
                         .judge_client
                         .take()
                         .expect("run_with_env makes the client of the judge");
+                    client.set_deadline_time(Some(deadline));
                     let guardrails = config.guardrails.as_deref().unwrap_or_default();
                     let judge = JudgeApprover::new(client, guardrails);
                     self.judge_tokens = judge.tokens();

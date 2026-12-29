@@ -6,12 +6,16 @@
 //! both return the response body unchanged. The API key comes only from
 //! [`API_KEY_ENV`], so it is never in the job file or the log.
 
+use std::time::Duration;
+
 use serde_json::{Map, Value, json};
 
-use crate::http;
+use crate::http::{self, ReadError};
 
 /// Base URL of the Tavily API if the action sets none.
 pub const DEFAULT_BASE_URL: &str = "https://api.tavily.com";
+/// The most time of one search, from the connection to the end of the response.
+pub const SEARCH_TIME_LIMIT: Duration = Duration::from_secs(30);
 /// Environment variable with the Tavily API key.
 pub const API_KEY_ENV: &str = "TAVILY_API_KEY";
 
@@ -140,15 +144,31 @@ impl SearchConfig {
     /// Sends the search request and returns the response body, the search
     /// results as JSON.
     ///
-    /// Fails if the request fails, or the server responds with a non-2xx status.
+    /// Fails if the request fails, the server responds with a non-2xx status,
+    /// or the response is not complete after [`SEARCH_TIME_LIMIT`].
     pub fn search(&self) -> Result<String, String> {
+        self.search_within(SEARCH_TIME_LIMIT)
+    }
+
+    /// Sends the search request as [`SearchConfig::search`] does, with
+    /// `limit` as its time limit.
+    pub fn search_within(&self, limit: Duration) -> Result<String, String> {
         let url = format!("{}/search", self.base_url.trim_end_matches('/'));
         let response = http::agent()
             .post(&url)
+            .config()
+            .timeout_global(Some(limit))
+            .build()
             .header("Authorization", format!("Bearer {}", self.api_key))
             .content_type("application/json")
             .send(self.request_body().to_string());
-        http::read_response(&url, response)
+        http::read_response_in_time(&url, response).map_err(|err| match err {
+            ReadError::Timeout => format!(
+                "the search at `{url}` did not answer in {}s",
+                limit.as_millis().div_ceil(1000)
+            ),
+            ReadError::Other(err) => err,
+        })
     }
 }
 

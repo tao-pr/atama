@@ -7,6 +7,7 @@
 //! [`tavily::API_KEY_ENV`].
 
 use std::io::Write;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -97,11 +98,23 @@ impl WebSearchOptions {
     /// options and the response body, as pretty JSON, to it. The API key is
     /// never written.
     ///
-    /// Fails if `env` has no Tavily API key, or the search fails.
+    /// Fails if `env` has no Tavily API key, or the search fails or takes
+    /// longer than [`tavily::SEARCH_TIME_LIMIT`].
     pub fn search(
         &self,
         env: &dyn Fn(&str) -> Option<String>,
+        debug: Option<&mut dyn Write>,
+    ) -> Result<String, String> {
+        self.search_within(env, debug, tavily::SEARCH_TIME_LIMIT)
+    }
+
+    /// Searches as [`WebSearchOptions::search`] does, with `limit` as the
+    /// time limit of the search.
+    pub fn search_within(
+        &self,
+        env: &dyn Fn(&str) -> Option<String>,
         mut debug: Option<&mut dyn Write>,
+        limit: Duration,
     ) -> Result<String, String> {
         if let Some(out) = debug.as_mut() {
             // A failed write does not stop the search.
@@ -117,7 +130,7 @@ impl WebSearchOptions {
             include_answer: None,
             include_raw_content: self.fetch_content.then(|| "markdown".to_string()),
         };
-        let body = search.search()?;
+        let body = search.search_within(limit)?;
         if let Some(out) = debug {
             let _ = writeln!(out, "=== websearch response ===\n{}", pretty_json(&body));
         }

@@ -460,6 +460,7 @@ impl<'a> LongLoop<'a> {
             .judge_client
             .as_deref_mut()
             .expect("run makes sure that a judge exists");
+        client.set_deadline_time(Some(deadline));
         let mut judge = Judge::new(client);
         let messages: Vec<Message> = summary
             .map(|summary| Message::User(format!("{SUMMARY_HEADER}\n{summary}")))

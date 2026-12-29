@@ -182,7 +182,8 @@ export TAVILY_API_KEY=<your key>
 ```
 
 Atama reads the key only from `TAVILY_API_KEY`, and it never writes the key
-in the log. Each search uses Tavily API credits.
+in the log. Each search uses Tavily API credits. If the response is not
+complete after 30 seconds, the action fails.
 
 A missing topic, an unknown option or a bad value stops the job before it
 starts. With `--debug`, the action writes its options and the response to
@@ -217,7 +218,8 @@ query.
 | `base_url=<url>` | No | The server. The default is `https://api.tavily.com`. |
 
 If you do not set an option, Tavily uses its default. The action needs
-`TAVILY_API_KEY`, as [`websearch`](#websearch) does.
+`TAVILY_API_KEY`, and it has the same time limit of 30 seconds, as
+[`websearch`](#websearch) does.
 
 The action reads its options when it runs, not when the job starts. It
 fails if an option has no value or is set twice, if `max_results` is not a
@@ -614,7 +616,12 @@ agent in the working directory.
 When 10 minutes of `max_time=` are left, the model gets a message to save its
 best results in the files that the task names, and then to finish. If
 `max_time=` is below 20 minutes, the message comes when half of the time is
-left. The message goes with the next request, so a long tool call can delay it.
+left. The message goes with the next request, so a long tool call or a long
+reply of the model can delay it.
+
+At the end of the time, Atama also stops the work that still runs. It kills a
+`bash` command, ends a `web_search`, and closes the connection of a model
+request, so that the server can stop the model. The text of a reply that is not complete is lost.
 
 If the success checks pass before the end of the time, the action succeeds as
 usual. At the end of the time, the action and its task get the status
@@ -787,8 +794,31 @@ of the action replaces the same option of the block. The action still needs
 `model=`.
 
 `tools:` selects from `bash`, `read_file`, `write_file`, `list_files` and
-`web_search`, each with optional `max_calls=<n>` (default 50) and
-`max_failures=<n>` (default 10). Without `tools:`, the agent gets the default
+`web_search`, each with optional limits:
+
+| Limit | Default | Counts |
+| --- | --- | --- |
+| `max_calls=<n>` | 50 | The calls of one run of an agent. |
+| `max_failures=<n>` | 10 | The failed calls of one run of an agent. |
+| `max_total_calls=<n>` | No limit | The calls of all actions that use the block, in one run of the job. |
+
+At a limit, the model no longer sees the tool, and the agent goes on with its
+other tools.
+
+Use `max_total_calls=` for a tool that costs money, such as `web_search`:
+
+```text
+tools:
+  - web_search max_calls=10 max_total_calls=40
+```
+
+- Tasks, parallel actions, rounds of a [long loop](#long-loops), retries and items of a `foreach` share the count.
+- A failed call counts. A call that the guard or the approval stops does not count.
+- The first actions can use all calls. If later tasks need the tool too, set `max_calls=` so that enough calls are left.
+- A new run of the job starts at 0, also if the job server runs the job again after a failure or a restart.
+- The limit does not count the calls of a `websearch` action.
+
+Without `tools:`, the agent gets the default
 tools, without `web_search`, because each search uses Tavily credits. See
 [TOOLS.md](TOOLS.md#local-tools).
 

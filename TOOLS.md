@@ -68,7 +68,9 @@ These rules apply to every local tool:
 3. A tool of an `autonomous` or `claude-agent` run can run 50 times at
    most, and it can fail 10 times at most (`Limited`). After a limit, the
    model no longer sees the tool. The `tools:` list of a budget block can
-   change the limits with `max_calls=<n>` and `max_failures=<n>`.
+   change the limits with `max_calls=<n>` and `max_failures=<n>`. With
+   `max_total_calls=<n>`, all actions of the block share one more limit (see
+   [Budget blocks](ACTIONS.md#budget-blocks)).
 4. A `claude-agent` sees each local tool with the prefix `local_`, as in
    `local_write_file`. The prefix keeps the name apart from the provider
    tools, and it tells the model where the tool runs.
@@ -156,6 +158,10 @@ short.
 
 The tool needs the Tavily API key in the `TAVILY_API_KEY` environment
 variable. If it is not set, the call fails, and the model gets the error.
+
+A search can take 30 seconds at most, or the time that is left of `max_time=`
+if this is shorter. Then the call fails, and the model can search again. The
+failed call counts in the limits of the tool.
 
 No agent gets this tool by default, because each search uses Tavily
 credits. To give it to an agent, do one of these steps:
