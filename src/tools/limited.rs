@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use super::Tool;
 use crate::protect::Protect;
+use crate::sandbox::Sandbox;
 
 /// The default most calls of each tool in one run, for example of an
 /// `autonomous` agent.
@@ -95,6 +96,10 @@ impl Tool for Limited {
 
     fn set_protect(&mut self, protect: Option<Arc<Protect>>) {
         self.tool.set_protect(protect);
+    }
+
+    fn set_sandbox(&mut self, sandbox: Option<Arc<Sandbox>>) {
+        self.tool.set_sandbox(sandbox);
     }
 
     fn read_only(&self) -> bool {

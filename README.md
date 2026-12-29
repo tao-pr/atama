@@ -399,6 +399,7 @@ the job goes on as after a success (see [Time limit](ACTIONS.md#time-limit)).
 
 - `guardrails=` sets rules, and a judge can block a tool call that breaks them.
 - `protect=` names paths that the agent cannot write, and the [macOS sandbox](ACTIONS.md#protected-paths) enforces it.
+- `sandbox=workdir` keeps the tools of the agent in the working directory, and its commands have no network (see [Sandbox](ACTIONS.md#sandbox)).
 - A ```` ```budget:<name> ```` block shares limits and tools between actions (see [Budget blocks](ACTIONS.md#budget-blocks)).
 
 ### Context limit

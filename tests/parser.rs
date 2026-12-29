@@ -1824,7 +1824,7 @@ fn rejects_invalid_budget_blocks_and_agent_options() {
             "unknown option `max_step`, expected `model=`, `max_steps=`, `token_budget=`, \
              `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, `expertise=`, `max_output=`, \
              `max_iterations=`, `max_time=`, `success_check=`, `guardrails=`, `success=`, \
-             `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, \
+             `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=`, \
              `autonomy=`, `on_ask=`",
         ),
     ];

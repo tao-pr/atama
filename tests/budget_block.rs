@@ -18,7 +18,7 @@ fn parse(lines: &[&str]) -> Result<BudgetBlock, (usize, String)> {
 
 #[test]
 fn rejects_the_options_of_one_action() {
-    for key in ["task", "protect", "guardrails"] {
+    for key in ["task", "protect", "sandbox", "guardrails"] {
         let line = format!("{key}: x");
         assert_eq!(
             parse(&["max_time: 20m", &line]),

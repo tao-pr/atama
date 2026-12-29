@@ -124,7 +124,7 @@ fn local_tools_without_approval_run() {
             .trim(),
         "hi"
     );
-    let mut mock = LocalTools::with_tools(vec![Box::new(ReadFile)]);
+    let mut mock = LocalTools::with_tools(vec![Box::new(ReadFile::default())]);
     assert!(mock.has("local_read_file"));
     assert!(mock.call("local_read_file", &json!({})).is_err());
     assert_eq!(

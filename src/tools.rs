@@ -19,6 +19,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::protect::Protect;
+use crate::sandbox::Sandbox;
 
 mod approval;
 mod bash;
@@ -58,6 +59,11 @@ pub trait Tool {
     /// writes files must not write them, as `bash` and `write_file` do (see
     /// [`crate::protect`]). The default does nothing.
     fn set_protect(&mut self, _protect: Option<Arc<Protect>>) {}
+    /// Sets the sandbox of the run, from `sandbox=workdir`. A tool that uses
+    /// files or runs commands must stay in it, as `bash` and the file tools
+    /// do (see [`crate::sandbox`]). The default does nothing, so a new tool
+    /// that uses files must have this function.
+    fn set_sandbox(&mut self, _sandbox: Option<Arc<Sandbox>>) {}
     /// Whether the tool only reads, and changes nothing. With
     /// `autonomy=ask_if_risky`, a call of a tool that is not read-only
     /// waits for approval (see [`Approval`]). The default is `false`, so a

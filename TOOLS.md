@@ -92,6 +92,11 @@ which denies the writes to the protected paths (see
 [Protected paths](ACTIONS.md#protected-paths)). Only macOS has
 `sandbox-exec`.
 
+With `sandbox=workdir`, the command can use only files in the working
+directory, has no network, and does not see the environment variables of
+Atama. The description of the tool tells the model these limits, and so does
+the error of a failed command (see [Sandbox](ACTIONS.md#sandbox)).
+
 ### `read_file`
 
 Returns the content of a text file. It is the same as the
@@ -100,6 +105,9 @@ Returns the content of a text file. It is the same as the
 | Argument | Required | Description |
 | --- | --- | --- |
 | `path` | Yes | The path of the file, relative to the working directory. |
+
+With [`sandbox=workdir`](ACTIONS.md#sandbox), the call fails if the real path
+is outside the working directory.
 
 ### `write_file`
 
@@ -117,6 +125,9 @@ The result is a short confirmation, as in ``wrote 120 characters to
 protected path. It resolves the real path first, so a symbolic link or a
 `..` does not get past the check.
 
+With [`sandbox=workdir`](ACTIONS.md#sandbox), the call also fails if the real
+path is outside the working directory or in `.atama/`.
+
 ### `list_files`
 
 Lists the files of one directory whose names match a glob pattern, one
@@ -127,6 +138,9 @@ same as the [`list_files`](ACTIONS.md#list_files) action.
 | --- | --- | --- |
 | `dir` | Yes | The directory. |
 | `pattern` | No | The glob pattern of the file names, as in `*.rs`. The default is `*`. |
+
+With [`sandbox=workdir`](ACTIONS.md#sandbox), the call fails if the real path
+of the directory is outside the working directory.
 
 ### `web_search`
 

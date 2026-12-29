@@ -6,12 +6,14 @@
 //! output schema.
 
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::Message;
 use super::judge::Judge;
 use crate::actor::run_process;
 
+use crate::sandbox::{CHECK_HINT, Sandbox};
 use crate::schema::OutputSchema;
 
 /// Most characters of the output of a failed success check that the model
@@ -128,6 +130,8 @@ pub struct CommandCheck {
     command: String,
     /// The deadline of the run, if set.
     deadline_time: Option<Instant>,
+    /// The sandbox of the run, if set.
+    sandbox: Option<Arc<Sandbox>>,
 }
 
 impl CommandCheck {
@@ -135,6 +139,7 @@ impl CommandCheck {
         CommandCheck {
             command,
             deadline_time: None,
+            sandbox: None,
         }
     }
 
@@ -146,11 +151,22 @@ impl CommandCheck {
         self
     }
 
+    /// Runs the command in `sandbox`, if it is set (see [`Sandbox::run`]).
+    pub fn with_sandbox(mut self, sandbox: Option<Arc<Sandbox>>) -> Self {
+        self.sandbox = sandbox;
+        self
+    }
+
     /// Runs the command. Fails with the exit status and the output.
     pub fn run(&self) -> Result<(), String> {
-        let mut command = Command::new("bash");
-        command.arg("-c").arg(&self.command);
-        let output = run_process(command, "bash", &self.command, "", self.deadline_time)?;
+        let output = match &self.sandbox {
+            Some(sandbox) => sandbox.run(&self.command, None, self.deadline_time)?,
+            None => {
+                let mut command = Command::new("bash");
+                command.arg("-c").arg(&self.command);
+                run_process(command, "bash", &self.command, "", self.deadline_time)?
+            }
+        };
         if output.status.success() {
             return Ok(());
         }
@@ -159,11 +175,11 @@ impl CommandCheck {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        Err(format!(
-            "{}\n{}",
-            output.status,
-            tail(text.trim(), MAX_CHECK_CHARS)
-        ))
+        let mut error = format!("{}\n{}", output.status, tail(text.trim(), MAX_CHECK_CHARS));
+        if self.sandbox.is_some() {
+            error.push_str(&format!("\n{CHECK_HINT}"));
+        }
+        Err(error)
     }
 }
 

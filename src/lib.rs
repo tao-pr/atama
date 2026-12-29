@@ -17,6 +17,7 @@ pub mod profile;
 pub mod progress;
 pub mod protect;
 pub mod run_summary;
+pub mod sandbox;
 pub mod schema;
 pub mod signals;
 pub mod status_tree;

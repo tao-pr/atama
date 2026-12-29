@@ -465,7 +465,8 @@ run.
 
 To find changed files in a git repository, Atama compares `git status`,
 `git diff` and the untracked files. Else it compares the size and the time of
-change of the files, at most 10,000. It ignores `.git`, `.atama` and `target`.
+change of the files, at most 10,000. It ignores `.git`, `.atama`, `.sandbox`
+and `target`. With [`sandbox=workdir`](#sandbox), it never uses git.
 
 After a stall, the handoff tells the model to try a different approach.
 
@@ -570,6 +571,7 @@ limit is no longer offered. The agent takes these options:
 | `toolGuard=<prompt\|judge>` | No | `prompt`, the default, only puts the guardrails into the system prompt. `judge` needs `guardrails=`, and also sends each tool call to the judge before it runs. A call that breaks a guardrail does not run, and the agent gets the reason. |
 | `max_violations=<n>` | No | The most tool calls that the guard blocks before the action fails. The default is 3. |
 | `protect="<patterns>"` | No | Globs of the paths that the tools cannot write, separated by commas, as in `protect="src/**,Cargo.toml"`. See [Protected paths](#protected-paths). |
+| `sandbox=workdir` | No | The tools and the success check can use only files in the working directory, and commands have no network. See [Sandbox](#sandbox). |
 | `judge_model=<profile>` | No | The name of a model profile in the `config` block for the judge and the guard. Without it, they use the model of the agent. It needs `success=`, `toolGuard=judge` or `on_ask=judge`. |
 | `autonomy=<no_ask\|ask_if_risky\|always_ask>` | No | Which tool calls wait for approval, by default `no_ask`. It cannot be with `toolGuard=judge`. See [Approval of the tool calls](#approval-of-the-tool-calls). |
 | `on_ask=<prompt\|deny\|judge>` | No | Who answers a call that waits. `judge` uses the guard of `toolGuard=judge` with `guardrails=`, but a denied call is not a violation. |
@@ -580,14 +582,16 @@ The tokens of the judge and the guard count in the token budget, and with
 `toolGuard=judge` each tool call costs one more request.
 
 A model reads the guardrails, so they cannot promise that a rule holds. For a
-rule about files, use `protect=`, which Atama enforces without a model.
+rule about files, use `protect=` or `sandbox=workdir`, which Atama enforces
+without a model.
 
 With `--debug`, the headers show the iteration and the used time, as in
 `iteration 2 step 3` and `41s of 30m`.
 
 Without `autonomy=`, the model can run any command with your permissions.
 Use it only in a directory and with a model that you trust. `protect=`
-limits only writes to the paths that you name.
+limits only writes to the paths that you name. `sandbox=workdir` keeps the
+agent in the working directory.
 
 ```markdown
 - actions:
@@ -640,7 +644,7 @@ the types and functions in `src/agent_loop_openai_compat/`.
 2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. If little time is left, the model gets the message of [Time limit](#time-limit). With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
 3. The loop sends the conversation to the model. The model replies with tool calls or with a final text.
 4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead, and a denied call does not run but is not a violation.
-5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. The result goes into the conversation, and the loop goes back to step 2.
+5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. With `sandbox=workdir`, a use of a file outside the working directory fails. The result goes into the conversation, and the loop goes back to step 2.
 6. A reply without tool calls goes through the `FinalLoopCheck`s in order. `SchemaCheck` and `CommandCheck` decide without a model.
 7. `SuccessJudge` asks the `Judge` with the criteria, the evidence and the reply. The `Verdict` becomes `Done` if `pass` is true, else `Retry` with its `reason`.
 8. If all checks give `Done`, the run ends. The output of the last check is the output of the action.
@@ -676,9 +680,9 @@ With `bash`, `protect=` needs macOS. On another system, the action fails
 before the first request, unless you remove `bash` from `tools:` of the
 budget block.
 
-The success check runs without the sandbox. The sandbox does not stop a
+The success check runs without the rules of `protect=`. They do not stop a
 program that already runs, such as a daemon or `osascript`, if a command asks
-it to write a file.
+it to write a file. To stop this too, add [`sandbox=workdir`](#sandbox).
 
 ```markdown
 - actions:
@@ -689,11 +693,59 @@ it to write a file.
     - protect=tests/**,Cargo.toml,.env
 ```
 
+#### Sandbox
+
+`sandbox=workdir` keeps an `autonomous` agent in the working directory. Use it
+for a job whose task or input comes from another person or from the web.
+Without it, the agent has all rights of the user who runs Atama.
+
+| Tool | With `sandbox=workdir` |
+| --- | --- |
+| `read_file`, `list_files` | Only files in the working directory. |
+| `write_file` | Only files in the working directory, but not in `.atama/`. |
+| `bash`, and the command of `success_check=` | The limits of [`bash-sandbox`](#bash-sandbox): no network, only files in the working directory, and no `sudo`. The commands also cannot write in `.atama/`. |
+| `web_search` | No change, because Atama itself sends the search. |
+
+More rules:
+
+- Atama uses the real path of a file, so a symbolic link or a `..` does not get past the sandbox.
+- A command sees only the environment variables `PATH`, `LANG`, `HOME` and `TMPDIR`, so it does not see an API key. `HOME` is `.sandbox/` in the working directory, and `TMPDIR` is `.sandbox/tmp/`.
+- `protect=` works together with the sandbox, for the tools of the agent. The success check can still write a protected path.
+- With `loop=`, the `success_check:` of the loop block runs in the sandbox too. The loop then finds changed files without git, because an agent can write a git configuration that starts a program.
+- The other actions of the job run without the sandbox. Do not run a file there that the agent wrote.
+
+A call that the sandbox refuses fails, and counts as a failed call of the tool
+(`max_failures=`, 10 by default). The agent continues, and the tool still works
+for other calls. The model knows the limits from the system prompt, and each
+failed command also gets a line about the sandbox:
+
+```text
+error: `cat /Users/me/.zshrc` failed with exit status: 1: cat: /Users/me/.zshrc: Operation not permitted
+This command ran in a sandbox: files only in the working directory, and no network. If this caused the error, do not try the same access again. Use a file in the working directory, or a different tool. `bash` still works for other commands.
+```
+
+Limits of the sandbox:
+
+- Commands need macOS. On another system, the action fails before the first request if the agent has `bash` or a `success_check=`.
+- A program in the home directory does not run, for example `cargo` in `~/.cargo/bin` or a shim of `pyenv`. A success check can use the programs of the system and of Homebrew.
+- A background process of `bash` can replace a file with a link between the check of a file tool and its use of the file. If this is a risk for your job, remove `bash` from `tools:` of the budget block.
+- The working directory cannot be `/`. If it is your home directory, the agent can use all files in it.
+
+```markdown
+- actions:
+  - agent:autonomous
+    - model=local-qwen
+    - task=Read brief.md and write the answer to report.md.
+    - success_check=test -s report.md
+    - sandbox=workdir
+    - protect=brief.md
+```
+
 #### Budget blocks
 
 A ```` ```budget:<name> ```` block before the `# <name>` heading holds the
 limits and tools that many `autonomous` actions share. An action selects it
-with `budget=<name>`. `task`, `protect` and `guardrails` belong to the
+with `budget=<name>`. `task`, `protect`, `sandbox` and `guardrails` belong to the
 action only, and a block with them stops the job.
 
 ````markdown

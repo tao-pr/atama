@@ -48,6 +48,7 @@ use crate::budget_block::BudgetBlock;
 use crate::profile::ModelProfile;
 use crate::progress::ActionProgress;
 use crate::protect::Protect;
+use crate::sandbox::Sandbox;
 use crate::schema::{self, OutputSchema};
 use crate::tools::{Approver, Autonomy, DenyApprover, OnAsk, PromptApprover};
 
@@ -162,6 +163,8 @@ pub struct AgentToolLoop<'a> {
     guard: ToolGuard,
     /// The paths that the tools must not write, if set.
     protect: Option<Arc<Protect>>,
+    /// The sandbox of the tools and of the success check, if set.
+    sandbox: Option<Arc<Sandbox>>,
     /// The most tool calls that the guard blocks before the run fails.
     max_violations: u32,
     /// When a tool call waits for approval, from `autonomy=`.
@@ -249,6 +252,7 @@ impl<'a> AgentToolLoop<'a> {
             guardrails: None,
             guard: ToolGuard::Prompt,
             protect: None,
+            sandbox: None,
             max_violations: DEFAULT_MAX_VIOLATIONS,
             autonomy: DEFAULT_AUTONOMY,
             on_ask: OnAsk::Prompt,
@@ -466,6 +470,14 @@ impl<'a> AgentToolLoop<'a> {
         self
     }
 
+    /// Sets the sandbox of the tools and of the success check (see
+    /// [`crate::sandbox`]). [`AgentToolLoop::run_with`] gives it to each
+    /// tool, and tells the model its limits in the system prompt.
+    pub fn sandbox(mut self, sandbox: Option<Sandbox>) -> Self {
+        self.sandbox = sandbox.map(Arc::new);
+        self
+    }
+
     /// Sets the guardrails, rules in natural language that the loop puts
     /// into the system prompt.
     pub fn guardrails(mut self, guardrails: Option<String>) -> Self {
@@ -614,6 +626,14 @@ impl<'a> AgentToolLoop<'a> {
             self.guardrails = options.guardrails.clone();
             self.guard = options.guard;
             self.max_violations = options.max_violations;
+            if options.sandbox {
+                let cwd = crate::protect::working_dir()?;
+                self.sandbox = Some(Arc::new(Sandbox::new(&cwd)?));
+                let has_bash = self.tools.iter().any(|tool| tool.name() == "bash");
+                if has_bash || self.success_check.is_some() {
+                    Sandbox::check_system()?;
+                }
+            }
             if !options.protect.is_empty() {
                 let cwd = crate::protect::working_dir()?;
                 self.protect = Some(Arc::new(Protect::new(&options.protect, &cwd)?));
@@ -816,6 +836,9 @@ impl<'a> AgentToolLoop<'a> {
                 "{system}\n\nGuardrails. You must obey these rules in all your work:\n{guardrails}"
             );
         }
+        if let Some(sandbox) = &self.sandbox {
+            system = format!("{system}\n\n{}", sandbox.instruction());
+        }
         if let Some(protect) = &self.protect {
             system = format!("{system}\n\n{}", protect.instruction());
         }
@@ -845,6 +868,7 @@ impl<'a> AgentToolLoop<'a> {
         for tool in &mut self.tools {
             tool.set_deadline_time(deadline_time);
             tool.set_protect(self.protect.clone());
+            tool.set_sandbox(self.sandbox.clone());
         }
         let mut checks: Vec<Box<dyn FinalLoopCheck>> = Vec::new();
         if let Some(schema) = &self.output_schema {
@@ -852,7 +876,9 @@ impl<'a> AgentToolLoop<'a> {
         }
         if let Some(command) = &self.success_check {
             checks.push(Box::new(
-                CommandCheck::new(command.clone()).with_deadline_time(deadline_time),
+                CommandCheck::new(command.clone())
+                    .with_deadline_time(deadline_time)
+                    .with_sandbox(self.sandbox.clone()),
             ));
         }
         if let Some(criteria) = &self.success {

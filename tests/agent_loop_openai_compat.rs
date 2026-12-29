@@ -312,17 +312,20 @@ fn file_tools_write_read_and_list_files() {
         .call(&json!({"path": path, "content": "héllo"}))
         .unwrap();
     assert_eq!(result, format!("wrote 5 characters to `{path}`"));
-    assert_eq!(ReadFile.call(&json!({"path": path})).unwrap(), "héllo");
+    assert_eq!(
+        ReadFile::default().call(&json!({"path": path})).unwrap(),
+        "héllo"
+    );
 
     std::fs::write(dir.join("sub/b.md"), "x").unwrap();
     let sub = dir.join("sub");
     let sub = sub.to_str().unwrap();
     assert_eq!(
-        ListFiles.call(&json!({"dir": sub})).unwrap(),
+        ListFiles::default().call(&json!({"dir": sub})).unwrap(),
         format!("{sub}/a.txt\n{sub}/b.md\n")
     );
     assert_eq!(
-        ListFiles
+        ListFiles::default()
             .call(&json!({"dir": sub, "pattern": "*.md"}))
             .unwrap(),
         format!("{sub}/b.md\n")
@@ -333,7 +336,7 @@ fn file_tools_write_read_and_list_files() {
 fn file_tools_fail_on_missing_or_wrong_arguments() {
     let cases: [(Box<dyn Tool>, Value, &str); 5] = [
         (
-            Box::new(ReadFile),
+            Box::new(ReadFile::default()),
             json!({}),
             "missing string argument `path`",
         ),
@@ -348,12 +351,12 @@ fn file_tools_fail_on_missing_or_wrong_arguments() {
             "missing string argument `content`",
         ),
         (
-            Box::new(ListFiles),
+            Box::new(ListFiles::default()),
             json!({"pattern": "*"}),
             "missing string argument `dir`",
         ),
         (
-            Box::new(ListFiles),
+            Box::new(ListFiles::default()),
             json!({"dir": ".", "pattern": 1}),
             "missing string argument `pattern`",
         ),
@@ -367,7 +370,7 @@ fn file_tools_fail_on_missing_or_wrong_arguments() {
 fn read_file_fails_on_a_missing_file() {
     let dir = fresh_dir("agent_read_missing");
     let path = dir.join("none.txt");
-    let err = ReadFile
+    let err = ReadFile::default()
         .call(&json!({"path": path.to_str().unwrap()}))
         .unwrap_err();
     assert!(err.contains("none.txt"), "{err}");

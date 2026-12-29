@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use regex::Regex;
@@ -31,6 +31,7 @@ use crate::agent_loop_openai_compat::context::SUMMARY_HEADER;
 use crate::agent_loop_openai_compat::judge::{Judge, SuccessJudge};
 use crate::loop_block::{HandoffMode, LoopBlock, OnStall};
 use crate::progress::{ActionProgress, AgentState};
+use crate::sandbox::Sandbox;
 
 /// The most characters of the handoff in the input of a round.
 pub const MAX_HANDOFF_CHARS: usize = 8_000;
@@ -152,6 +153,8 @@ pub struct LongLoop<'a> {
     /// The task of the action, for the judge.
     task: String,
     judge_client: Option<Box<dyn ChatClient + 'a>>,
+    /// The sandbox of `success_check:`, if the agent has one.
+    sandbox: Option<Arc<Sandbox>>,
     clock: Box<dyn Fn() -> Instant + 'a>,
     sleep: Box<dyn Fn(Duration) + 'a>,
     /// The lock file, or `None` for no lock.
@@ -170,6 +173,7 @@ impl<'a> LongLoop<'a> {
             block,
             task: task.to_string(),
             judge_client: None,
+            sandbox: None,
             clock: Box::new(Instant::now),
             sleep: Box::new(std::thread::sleep),
             lock_path: Some(PathBuf::from(LOCK_PATH)),
@@ -182,6 +186,15 @@ impl<'a> LongLoop<'a> {
     /// if the block has `success:` and no judge.
     pub fn judge_client(mut self, client: impl ChatClient + 'a) -> Self {
         self.judge_client = Some(Box::new(client));
+        self
+    }
+
+    /// Runs `success_check:` of the block in the sandbox of the agent,
+    /// because the command can run files that the agent wrote. The stall
+    /// detection then works without git (see [`file_fingerprint`]).
+    pub fn sandbox(mut self, sandbox: Arc<Sandbox>) -> Self {
+        self.sandbox = Some(sandbox);
+        self.fingerprint = Box::new(|| file_fingerprint(Path::new(".")));
         self
     }
 
@@ -425,7 +438,9 @@ impl<'a> LongLoop<'a> {
             return checked;
         }
         if let Some(command) = &self.block.success_check {
-            let check = CommandCheck::new(command.clone()).with_deadline_time(Some(deadline));
+            let check = CommandCheck::new(command.clone())
+                .with_deadline_time(Some(deadline))
+                .with_sandbox(self.sandbox.clone());
             if let Err(error) = check.run() {
                 checked.failure = Some(format!("the success check `{command}` failed: {error}"));
                 return checked;
@@ -579,7 +594,7 @@ pub fn check_hash(failure: &str) -> u64 {
 /// and the size and the modification time of each untracked file. Else, it
 /// hashes the path, the size and the modification time of each file below
 /// `dir`, at most [`MAX_FINGERPRINT_FILES`] files. It leaves out the
-/// directories `.git`, `.atama` and `target`.
+/// directories `.git`, `.atama`, `.sandbox` and `target`.
 pub fn fingerprint(dir: &Path) -> u64 {
     let mut hasher = DefaultHasher::new();
     let git = |args: &[&str]| {
@@ -610,6 +625,15 @@ pub fn fingerprint(dir: &Path) -> u64 {
             .hash(&mut hasher);
         return hasher.finish();
     }
+    file_fingerprint(dir)
+}
+
+/// The fingerprint of the files of `dir` without git, from the size and the
+/// time of change of each file. An agent in a sandbox can write
+/// `.git/config`, which can make git run a program outside the sandbox. So a
+/// loop with a sandbox uses only this function.
+pub fn file_fingerprint(dir: &Path) -> u64 {
+    let mut hasher = DefaultHasher::new();
     let mut stack = vec![dir.to_path_buf()];
     let mut files = 0;
     while let Some(next) = stack.pop() {
@@ -644,7 +668,7 @@ fn skipped(path: &Path) -> bool {
     path.components().next().is_some_and(|first| {
         matches!(
             first.as_os_str().to_str(),
-            Some(".git" | ".atama" | "target")
+            Some(".git" | ".atama" | ".sandbox" | "target")
         )
     })
 }

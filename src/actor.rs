@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ use crate::loop_block::LoopBlock;
 use crate::passer::Passer;
 use crate::profile::ModelProfile;
 use crate::progress::ActionProgress;
+use crate::sandbox::Sandbox;
 use crate::schema::OutputSchema;
 use crate::tavily::SearchConfig;
 use crate::websearch::WebSearchOptions;
@@ -416,6 +418,12 @@ impl Actor {
         }
     }
 
+    /// Whether the action is an agent with `sandbox=workdir`.
+    fn has_sandbox(&self) -> bool {
+        let option = format!("sandbox={}", crate::sandbox::WORKDIR);
+        self.agent_params().contains(&option)
+    }
+
     /// The `task=` of an agent action, or an empty text.
     pub fn task(&self) -> &str {
         self.agent_params()
@@ -443,6 +451,13 @@ pub fn run_looped(
     use crate::agent_loop_openai_compat::openai::OpenAiClient;
 
     let mut long_loop = LongLoop::new(block.clone(), inner.task()).progress(progress.clone());
+    if inner.has_sandbox() {
+        let sandbox = Sandbox::new(&crate::protect::working_dir()?)?;
+        if block.success_check.is_some() {
+            Sandbox::check_system()?;
+        }
+        long_loop = long_loop.sandbox(Arc::new(sandbox));
+    }
     if block.success.is_some()
         && let Some(judge) = judge_profile
     {
@@ -675,7 +690,17 @@ fn run_command(
     input: &str,
     deadline_time: Option<Instant>,
 ) -> Result<String, String> {
-    let output = run_process(command, program, cmd, input, deadline_time)?;
+    command_output(
+        run_process(command, program, cmd, input, deadline_time)?,
+        cmd,
+    )
+}
+
+/// The stdout of the command `cmd` that ended with `output`.
+///
+/// Fails if the command exited with a non-zero status, with its stderr in
+/// the error, or if its stdout is not UTF-8.
+pub(crate) fn command_output(output: Output, cmd: &str) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(

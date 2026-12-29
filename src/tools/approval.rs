@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::Tool;
 use crate::protect::Protect;
+use crate::sandbox::Sandbox;
 
 /// When a tool call must wait for approval, from `autonomy=`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +246,10 @@ impl Tool for Approval {
 
     fn set_protect(&mut self, protect: Option<Arc<Protect>>) {
         self.tool.set_protect(protect);
+    }
+
+    fn set_sandbox(&mut self, sandbox: Option<Arc<Sandbox>>) {
+        self.tool.set_sandbox(sandbox);
     }
 
     fn read_only(&self) -> bool {

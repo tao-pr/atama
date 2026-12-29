@@ -54,7 +54,7 @@ pub const BLOCK_KEYS: [&str; 16] = [
 
 /// The options that only the action can set, because they change with
 /// each action. A budget block with one of them is an error.
-pub const ACTION_KEYS: [&str; 3] = ["task", "protect", "guardrails"];
+pub const ACTION_KEYS: [&str; 4] = ["task", "protect", "sandbox", "guardrails"];
 
 /// The budget blocks of a job, by name.
 pub type BudgetBlocks = BTreeMap<String, BudgetBlock>;

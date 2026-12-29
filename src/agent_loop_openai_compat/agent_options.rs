@@ -32,7 +32,7 @@ pub const DEFAULT_EXPERTISE: &str = "general";
 pub const DEFAULT_SUMMARIZER_PROMPT: &str = "Summarize the input.";
 
 /// Options of an agent action.
-const OPTION_KEYS: [&str; 24] = [
+const OPTION_KEYS: [&str; 25] = [
     "model",
     "max_steps",
     "token_budget",
@@ -53,6 +53,7 @@ const OPTION_KEYS: [&str; 24] = [
     "toolGuard",
     "max_violations",
     "protect",
+    "sandbox",
     "budget",
     "judge_model",
     "autonomy",
@@ -245,6 +246,9 @@ pub struct AutonomousOptions {
     /// From `protect=<patterns>`: the globs of the paths that the tools
     /// must not write (see [`crate::protect`]). Empty protects no path.
     pub protect: Vec<String>,
+    /// From `sandbox=workdir`: the tools and the success check can use only
+    /// the working directory (see [`crate::sandbox`]).
+    pub sandbox: bool,
     /// From `budget=<name>`: the name of the budget block of the action (see
     /// [`crate::budget_block`]).
     pub budget_name: Option<String>,
@@ -265,13 +269,14 @@ struct AutonomousValues {
     guard: Option<String>,
     max_violations: Option<String>,
     protect: Option<String>,
+    sandbox: Option<String>,
     budget_name: Option<String>,
     judge_model: Option<String>,
 }
 
 impl AutonomousValues {
     /// The key and the value of each option.
-    fn options(&self) -> [(&'static str, &Option<String>); 10] {
+    fn options(&self) -> [(&'static str, &Option<String>); 11] {
         [
             ("max_iterations", &self.max_iterations),
             ("max_time", &self.max_time),
@@ -281,6 +286,7 @@ impl AutonomousValues {
             ("toolGuard", &self.guard),
             ("max_violations", &self.max_violations),
             ("protect", &self.protect),
+            ("sandbox", &self.sandbox),
             ("budget", &self.budget_name),
             ("judge_model", &self.judge_model),
         ]
@@ -353,6 +359,11 @@ impl AutonomousOptions {
             protect: match values.protect {
                 None => Vec::new(),
                 Some(value) => crate::protect::parse_patterns(&value)?,
+            },
+            sandbox: match values.sandbox.as_deref() {
+                None => false,
+                Some(crate::sandbox::WORKDIR) => true,
+                Some(other) => return Err(format!("`sandbox={other}` is not `workdir`")),
             },
             budget_name: values.budget_name,
             judge_model: values.judge_model,
@@ -618,6 +629,7 @@ impl Values {
                 "toolGuard" => &mut values.autonomous.guard,
                 "max_violations" => &mut values.autonomous.max_violations,
                 "protect" => &mut values.autonomous.protect,
+                "sandbox" => &mut values.autonomous.sandbox,
                 "budget" => &mut values.autonomous.budget_name,
                 "judge_model" => &mut values.autonomous.judge_model,
                 "autonomy" => &mut values.autonomy,
@@ -874,7 +886,8 @@ impl AgentConfig {
             let or_not_set = |value: &Option<String>| value.clone().unwrap_or("not set".into());
             summary.push_str(&format!(
                 "\nmax_iterations: {}\nmax_time: {}\nsuccess_check: {}\nsuccess: {}\n\
-                 guardrails: {}\ntoolGuard: {}\nmax_violations: {}\nprotect: {}\njudge_model: {}",
+                 guardrails: {}\ntoolGuard: {}\nmax_violations: {}\nprotect: {}\n\
+                 sandbox: {}\njudge_model: {}",
                 options.max_iterations,
                 format_duration(options.max_time),
                 or_not_set(&options.success_check),
@@ -886,6 +899,11 @@ impl AgentConfig {
                     "not set".to_string()
                 } else {
                     options.protect.join(", ")
+                },
+                if options.sandbox {
+                    crate::sandbox::WORKDIR
+                } else {
+                    "not set"
                 },
                 or_not_set(&options.judge_model),
             ));

@@ -194,7 +194,7 @@ runs have one iteration.
 | --- | --- |
 | All | `model=<profile>` (required), `task=`, `max_steps=`, `token_budget=`, `thinking=`, `output_schema=`, `loop=`, and the options of "Context compaction" |
 | `summarizer` | `expertise=`, `max_output=` |
-| `autonomous` | `success_check=`, `success=`, `max_iterations=`, `max_time=`, `guardrails=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=` |
+| `autonomous` | `success_check=`, `success=`, `max_iterations=`, `max_time=`, `guardrails=`, `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=` |
 | `coder`, `autonomous` | `autonomy=`, `on_ask=` (see "Approval of the tool calls") |
 
 An agent fails on the options of another type (`only_for`). The options are
@@ -463,6 +463,29 @@ Limits of the protection:
 
 Tests are in `tests/protect.rs`.
 
+### Sandbox
+
+`sandbox=workdir` keeps the tools of an `autonomous` agent in the working
+directory (`src/sandbox.rs`). It is an option of the action, not of a budget
+block. `run_loop_with_env` makes a `Sandbox` with `Sandbox::new`, and `run_with`
+gives it to each tool with `Tool::set_sandbox` and adds
+`Sandbox::instruction` to the system prompt.
+
+- `read_file` and `list_files` call `Sandbox::check_read`, and `write_file` calls `Sandbox::check_write`, which also refuses `.atama/`. Both use `protect::real_path`, which follows a symbolic link also if its target does not exist yet.
+- `bash` and `CommandCheck` use `Sandbox::run`. It runs `sandbox-exec` with `Sandbox::profile` and a new environment, without the variables of Atama.
+- `Sandbox::profile` is `SANDBOX_PROFILE` of `bash-sandbox`, then `Protect::deny_rules` for `.atama/` and for `protect=`. In a profile, the last rule that matches decides, so the deny rules must come last.
+- `COMMAND_HINT` and `CHECK_HINT` tell the model about the sandbox after a failed command. Atama cannot know the cause of the failure, so the text says "if".
+
+`run_looped` gives a `Sandbox` to the `LongLoop` too. Its `success_check:` then
+runs in the sandbox, and it uses `file_fingerprint`, because git can run a
+program from a `.git/config` that the agent wrote.
+
+A new tool that uses files or runs commands must implement `set_sandbox`, and
+`Limited` and `Approval` pass it on. A new command that Atama runs in the
+working directory of a sandboxed agent must also use `Sandbox::run`.
+
+Tests are in `tests/sandbox.rs`.
+
 ### Context compaction
 
 `context::ContextPolicy` (`AgentConfig::context`, `AgentToolLoop::context`)
@@ -522,7 +545,7 @@ params (`BudgetBlock::params`) and its `tools:` as `ToolLimits`. A list of text
 becomes one value with a `- <item>` line for each item.
 
 `BLOCK_KEYS` are the keys that a block can set, besides `tools`. `ACTION_KEYS`
-(`task`, `protect` and `guardrails`) change with each action, so `parse_block`
+(`task`, `protect`, `sandbox` and `guardrails`) change with each action, so `parse_block`
 fails on them.
 
 - `parse_action` uses `budget_block::resolve` to put the block of `budget=<name>` into `Actor::AgentTool::budget_block`.
