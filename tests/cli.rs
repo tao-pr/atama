@@ -1358,7 +1358,8 @@ fn jobserver_stops_a_job_at_its_time_limit() {
         "{text}"
     );
 
-    submit.extend(["2s", "--on-failed-job", "retry"]);
+    // The script must start before the limit, also on a busy computer.
+    submit.extend(["5s", "--on-failed-job", "retry"]);
     assert!(run_jobserver(&submit).status.success());
     let mut server = start_server(&root, &["--poll", "1s"]);
     let failed = root_dir.join("failed");
@@ -1382,7 +1383,7 @@ fn jobserver_stops_a_job_at_its_time_limit() {
     let output = run_jobserver(&["--root", &root, "logs", "long-job"]);
     let log = String::from_utf8_lossy(&output.stdout);
     assert!(
-        log.contains("time limit of 2s, SIGTERM to the process group"),
+        log.contains("time limit of 5s, SIGTERM to the process group"),
         "{log}"
     );
     assert!(log.contains(", timed out"), "{log}");

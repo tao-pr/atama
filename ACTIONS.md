@@ -135,27 +135,61 @@ stops the job before it starts.
 ## `download`
 
 ```text
-download <url> [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]
+download [url] [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]
+         [overwrite=true] [public_only=true] [allow_mime=<types>]
+         [max_mb=<n>] [timeout=<duration>] [sandbox=workdir]
 ```
 
 Sends a `GET` request and saves the response body to a file. The output is
-the path of the file. The action ignores its input.
+the path of the file.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
-| `<url>` | Yes | The URL of the file. |
+| `[url]` | No | The URL of the file. The default is the input, which must be one line. |
 | `mime=<type>` | No | Sends the header `Accept: <type>`, as in `mime=application/pdf`. |
 | `output_dir=<dir>` | No | The directory of the file. The default is `atama/` in the temporary directory of the system. Atama makes the directory if it does not exist. |
-| `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. |
+| `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. It needs a URL in the job file. |
+| `overwrite=true` | No | Replaces an existing file with the same name. |
+| `public_only=true` | No | Allows only `https` on port 443, and only public IP addresses. |
+| `allow_mime=<types>` | No | Saves only these types, as in `allow_mime=application/pdf,text/csv`. |
+| `max_mb=<n>` | No | Stops at this size. One MB is 1,000,000 bytes. |
+| `timeout=<duration>` | No | The most time for the file, as in `60s`. |
+| `sandbox=workdir` | No | Saves only in the working directory, but not in `.atama/`. It needs `output_dir=`. |
 
 The name of the file is the last part of the URL path, without the query, or
-`download` if the path has no name. The action replaces an existing file with
-the same name. It fails if the server responds with a status that is not 2xx.
+`download` if the path has no name. The action does not replace a file. If the
+name exists, the new file gets a number: `report.pdf`, `report-2.pdf`,
+`report-3.pdf`. The output has the name that the file got.
+
+The action fails if the server responds with a status that is not 2xx, or if
+an option refuses the file. A failed download leaves no file. With
+`overwrite=true`, the old file then stays.
 
 ```markdown
 - actions:
   - download https://example.com/report.pdf output_dir=./output mime=application/pdf
 ```
+
+### Downloads from a list
+
+If a model or a person wrote the addresses, use the options that limit the
+download:
+
+```markdown
+- actions:
+  - read_file ./downloads.txt sandbox=workdir
+  - foreach max_items=20 on_error=continue download output_dir=./files public_only=true allow_mime=application/pdf,text/csv max_mb=25 timeout=60s sandbox=workdir
+  - write_file ./downloads.jsonl sandbox=workdir
+```
+
+- `public_only=true` examines the IP address when Atama connects, for the first address and for each redirect. It does not use the proxy variables of the environment, because a proxy hides the address of the server.
+- `allow_mime=` compares the header `Content-Type`. If the header is missing or its type is not in the list, Atama saves nothing. If the name of the file does not have an extension of its type, Atama adds one, so `2401.12345` becomes `2401.12345.pdf`.
+- `allow_mime=` knows the types of PDF, Word, Excel and PowerPoint files, `text/csv`, `text/plain`, `text/html`, `text/markdown`, `text/xml`, `application/json`, `application/xml`, `application/zip`, `application/gzip`, and GIF, JPEG, PNG, SVG and WebP images. An error in the job file shows the full list.
+
+Atama does not examine the content of the file, so a server can send a wrong
+type. The action also does not log in and does not run the scripts of a page.
+A server that sends `application/octet-stream` for a PDF file does not pass
+`allow_mime=`.
 
 ## `websearch`
 
@@ -719,7 +753,7 @@ More rules:
 - A command sees only the environment variables `PATH`, `LANG`, `HOME` and `TMPDIR`, so it does not see an API key. `HOME` is `.sandbox/` in the working directory, and `TMPDIR` is `.sandbox/tmp/`.
 - `protect=` works together with the sandbox, for the tools of the agent. The success check can still write a protected path.
 - With `loop=`, the `success_check:` of the loop block runs in the sandbox too. The loop then finds changed files without git, because an agent can write a git configuration that starts a program.
-- The other actions of the job run without the sandbox. Do not run a file there that the agent wrote.
+- The other actions of the job run without the sandbox. Do not run a file there that the agent wrote. `read_file`, `write_file` and `download` have their own option `sandbox=workdir`.
 
 A call that the sandbox refuses fails, and counts as a failed call of the tool
 (`max_failures=`, 10 by default). The agent continues, and the tool still works
@@ -1052,7 +1086,7 @@ this machine, the agent must write it again with a local tool.
 ## `read_file`
 
 ```text
-read_file [path]
+read_file [path] [sandbox=workdir]
 ```
 
 Reads a text file. The output is the content of the file, with every line
@@ -1061,6 +1095,7 @@ unchanged.
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `[path]` | No | The path of the file. Put a path with spaces in quotes, as in `read_file "my notes.txt"`. The default is the input. |
+| `sandbox=workdir` | No | Reads only a file in the working directory. Use it for a file that an agent made, because an agent can put a link to another file there. |
 
 Without a path, the trimmed input is the path, and it must be one line. To
 read one file for each line, use `foreach read_file`. The action fails if
@@ -1116,7 +1151,7 @@ pattern also starts with `.`. For example, `*` does not match `.env`, but
 ## `write_file`
 
 ```text
-write_file <path>
+write_file <path> [sandbox=workdir]
 ```
 
 Writes its input to a file, unchanged, and passes the input on as its
@@ -1125,6 +1160,7 @@ output, as `tee` does.
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `<path>` | Yes | The path of the file. Put a path with spaces in quotes. |
+| `sandbox=workdir` | No | Writes only in the working directory, but not in `.atama/`. Use it if an agent worked in the directory before. |
 
 The action makes the missing parent directories, and it replaces an
 existing file. The `write_file(...)` hook is a different thing, because it
@@ -1139,7 +1175,7 @@ runs after a task.
 ## `foreach`
 
 ```text
-foreach <action>
+foreach [max_items=<n>] [on_error=<stop|continue>] <action>
 ```
 
 Runs an action once for each line of its input, with that line as the
@@ -1148,10 +1184,23 @@ with a newline.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
+| `max_items=<n>` | No | Runs only the first `n` lines. |
+| `on_error=continue` | No | A failed run does not stop the others. The output changes to JSON lines. The default is `stop`. |
 | `<action>` | Yes | Any action line except another `foreach`. |
 
-Atama skips blank lines. If one run fails, `foreach` stops, and the error
-names the item, as in "`foreach` failed at item 2 (`banana`): ...".
+The options come before the action. Atama skips blank lines. If one run fails,
+`foreach` stops, and the error names the item, as in "`foreach` failed at item
+2 (`banana`): ...".
+
+With `on_error=continue`, `foreach` always succeeds. The output has one line
+of JSON for each item, with its output or its error. An item after
+`max_items=` has an error too:
+
+```json
+{"item":"https://example.com/a.pdf","output":"./files/a.pdf"}
+{"item":"https://example.com/b","error":"`https://example.com/b` has the type `text/html`, which `allow_mime=` does not allow"}
+{"item":"https://example.com/c.pdf","error":"not run, because of `max_items=2`"}
+```
 
 ```markdown
 ## List items

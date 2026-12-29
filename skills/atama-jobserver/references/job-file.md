@@ -30,7 +30,7 @@ actions need no model:
 | `bash <command> [args...]` | Runs one command. The input goes to its stdin. |
 | `write_file <path>` | Writes the input to a file. |
 | `read_file <path>` | Reads a text file. |
-| `download <url> ...` | Downloads a file. |
+| `download <url> ...` | Downloads a file. If the name exists, the new file gets a number, as in `report-2.pdf`. |
 | `api_call <verb> <url> ...` | Sends an HTTP request. |
 
 `bash` does not read its arguments as shell syntax. Pipes, `&&`, `$VAR` and

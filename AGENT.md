@@ -145,12 +145,17 @@ agent on the same line, for the log and the `--dry-run` summary.
   - The profile `src/actor/bash_sandbox.sb` denies the network, `sudo`, `su`, `login`, and files outside the working directory, except the system directories that programs need.
   - `run_bash_sandbox` sets `PATH` to `SANDBOX_PATH`, and stops if the user is root.
 - `ApiCall` (`api_call <verb> <url> ...`) sends an HTTP request. The output is the response body.
-- `DownloadFromUrl` (`download <url> ...`) saves a file. The output is the file path.
+- `DownloadFromUrl` (`download [url] ...`) saves a file with `src/download.rs`. The output is the file path.
+  - `create_new` in `src/download.rs` never replaces a file and never follows a link. It adds a number to the name, also for two processes at the same time. `overwrite=true` writes a part file and renames it.
+  - `public_only=true` uses `GuardedResolver`. `ureq` calls it for each connection, also after a redirect, and connects only to the addresses that it returns.
+  - `Resolver` of `ureq` is not a stable interface, so an update of `ureq` can break the build. Run `tests/download.rs` after an update.
+  - A new type for `allow_mime=` goes into `EXTENSIONS`.
 - `AgentTool` (`agent:<type>`) runs a `coder`, `summarizer` or `autonomous` agent. The output is the final reply of the model.
 - `ClaudeAgent` (`agent:claude-agent`) runs a Claude Managed Agent with `ClaudeAgentRun`. The parser sets its profile, its schema block, its ```` ```claude-env:<name> ```` block and its `default_name`, `atama-<job>-<task>-<n>` (`Place::agent_name` in `src/parser.rs`).
 - `TavilySearch` (`tavily_search ...`) and `WebSearch` (`websearch topic=...`) search the web. The output is the response JSON, unchanged (see "Tavily client").
-- `ForEach` (`foreach <action>`) runs the inner actor once for each input line that is not blank, with the line as the input (`for_each`).
+- `ForEach` (`foreach [options] <action>`) runs the inner actor once for each input line that is not blank, with the line as the input (`for_each`).
   - The output is the outputs of all runs, in order, each one ending with a newline. It stops at the first run that fails.
+  - With `max_items=`, only the first lines run. With `on_error=continue`, it does not stop, and the output is one JSON line for each item (`ForEachOptions`).
   - `parse_action` in `src/parser.rs` also gives the profile to an agent inside it.
 - `ReadFile` (`read_file [path]`) outputs the content of a text file, unchanged. Without a path, the trimmed input is the path, and an input with more than one line fails.
 - `ListFiles` (`list_files [dir=<path>] [pattern=<glob>]`) lists the matching files of one directory, one path per line, sorted, without subdirectories.
@@ -490,6 +495,10 @@ gives it to each tool with `Tool::set_sandbox` and adds
 `run_looped` gives a `Sandbox` to the `LongLoop` too. Its `success_check:` then
 runs in the sandbox, and it uses `file_fingerprint`, because git can run a
 program from a `.git/config` that the agent wrote.
+
+The actions `read_file`, `write_file` and `download` use `check_read` and
+`check_write` too, if they have `sandbox=workdir`. They run in Atama itself,
+so without the option they follow a link that an agent made.
 
 A new tool that uses files or runs commands must implement `set_sandbox`, and
 `Limited` and `Approval` pass it on. A new command that Atama runs in the

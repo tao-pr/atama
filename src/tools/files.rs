@@ -40,7 +40,11 @@ impl Tool for ReadFile {
         if let Some(sandbox) = &self.sandbox {
             sandbox.check_read(&path)?;
         }
-        let output = Actor::ReadFile { path: Some(path) }.act("")?;
+        let output = Actor::ReadFile {
+            path: Some(path),
+            sandbox: false,
+        }
+        .act("")?;
         Ok(truncate(output))
     }
 
@@ -95,7 +99,11 @@ impl Tool for WriteFile {
         if let Some(protect) = &self.protect {
             protect.check_write(&path)?;
         }
-        Actor::WriteFile { path: path.clone() }.act(&content)?;
+        Actor::WriteFile {
+            path: path.clone(),
+            sandbox: false,
+        }
+        .act(&content)?;
         Ok(format!(
             "wrote {} characters to `{path}`",
             content.chars().count()

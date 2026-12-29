@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use super::{Actor, AgentType, Auth, list_files};
+use super::{Actor, AgentType, Auth, ForEachOptions, list_files};
 
 /// The action name of an [`Actor::ClaudeAgent`].
 pub const CLAUDE_AGENT: &str = "agent:claude-agent";
@@ -48,10 +48,17 @@ impl fmt::Display for Actor {
                 auth,
                 mime,
                 output_dir,
+                options,
             } => {
-                write!(f, "download {url}")?;
+                write!(f, "download")?;
+                if let Some(url) = url {
+                    write!(f, " {url}")?;
+                }
                 write_option(f, "mime", mime)?;
                 write_option(f, "output_dir", output_dir)?;
+                for param in options.params() {
+                    write!(f, " {param}")?;
+                }
                 write_auth(f, auth)
             }
             Actor::AgentTool { agent, params, .. } => {
@@ -89,14 +96,14 @@ impl fmt::Display for Actor {
                 }
                 Ok(())
             }
-            Actor::ForEach(action) => write!(f, "foreach {action}"),
+            Actor::ForEach(action, options) => write!(f, "foreach {options}{action}"),
             Actor::Looped { inner, block, .. } => write!(f, "{inner} loop={}", block.name),
-            Actor::ReadFile { path } => {
+            Actor::ReadFile { path, sandbox } => {
                 write!(f, "read_file")?;
-                match path {
-                    Some(path) => write!(f, " {}", quote_param(path)),
-                    None => Ok(()),
+                if let Some(path) = path {
+                    write!(f, " {}", quote_param(path))?;
                 }
+                write_sandbox(f, *sandbox)
             }
             Actor::ListFiles { dir, pattern } => {
                 write!(f, "list_files")?;
@@ -108,10 +115,34 @@ impl fmt::Display for Actor {
                 }
                 Ok(())
             }
-            Actor::WriteFile { path } => write!(f, "write_file {}", quote_param(path)),
+            Actor::WriteFile { path, sandbox } => {
+                write!(f, "write_file {}", quote_param(path))?;
+                write_sandbox(f, *sandbox)
+            }
             Actor::MockPlaceholder => write!(f, "mock"),
             Actor::MockFail => write!(f, "mock fail"),
         }
+    }
+}
+
+/// Writes ` sandbox=workdir` if the sandbox is on.
+fn write_sandbox(f: &mut fmt::Formatter<'_>, sandbox: bool) -> fmt::Result {
+    match sandbox {
+        true => write!(f, " sandbox={}", crate::sandbox::WORKDIR),
+        false => Ok(()),
+    }
+}
+
+/// Writes each option that is set as its param, with a space after it.
+impl fmt::Display for ForEachOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(max) = self.max_items {
+            write!(f, "max_items={max} ")?;
+        }
+        if self.continue_on_error {
+            write!(f, "on_error=continue ")?;
+        }
+        Ok(())
     }
 }
 

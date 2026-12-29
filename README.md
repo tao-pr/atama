@@ -274,10 +274,10 @@ is the action type, and the other words are its parameters, for example
 | Action | What it does |
 | --- | --- |
 | `bash` | Runs a command. `bash-sandbox` runs it without network, on macOS. |
-| `api_call`, `download` | Sends an HTTP request, or saves a file from a URL. |
+| `api_call`, `download` | Sends an HTTP request, or saves a file from a URL. A download does not replace a file. |
 | `read_file`, `write_file`, `list_files` | Reads, writes or lists files. |
 | `websearch`, `tavily_search` | Searches the web with Tavily. |
-| `foreach <action>` | Runs the action once for each line of its input. |
+| `foreach <action>` | Runs the action once for each line of its input. With `on_error=continue`, an error does not stop it. |
 | `agent:<type>` | Runs an AI agent (see [Agents](#agents)). |
 | `mock`, `mock fail` | Passes the input on, or fails, for tests. |
 

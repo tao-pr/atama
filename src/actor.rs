@@ -1,8 +1,8 @@
 //! Actors: the implementations that carry out a task's actions.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
 use std::thread;
@@ -15,6 +15,7 @@ use crate::agent_loop_claude::ClaudeAgentRun;
 use crate::agent_loop_claude::definition::EnvironmentDefinition;
 use crate::agent_loop_openai_compat::AgentToolLoop;
 use crate::budget_block::BudgetBlock;
+use crate::download::{self, DownloadOptions};
 use crate::http::{agent, read_response};
 use crate::long_loop::{LongLoop, RoundLimits, RoundResult};
 use crate::loop_block::LoopBlock;
@@ -30,6 +31,17 @@ mod display;
 pub mod list_files;
 
 pub use display::CLAUDE_AGENT;
+
+/// The options of a `foreach` action. The default runs each line, and stops
+/// at the first error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ForEachOptions {
+    /// `max_items=`: the most lines that run.
+    pub max_items: Option<usize>,
+    /// `on_error=continue`: a failed line does not stop the others, and the
+    /// output is one JSON line for each line of the input.
+    pub continue_on_error: bool,
+}
 
 /// One action of a task, and how to carry it out.
 ///
@@ -59,12 +71,16 @@ pub enum Actor {
     /// Downloads a file.
     /// Download from URL carries downloaded file path as output
     DownloadFromUrl {
-        url: String,
+        /// The address. `None` takes the address from the input.
+        url: Option<String>,
         auth: Option<Auth>,
         /// Specify MIME type of the output if aware of
         mime: Option<String>,
         /// Output dir it not specified, will write to temp dir
         output_dir: Option<String>,
+        /// The rules for the address, the type, the size, the time and the
+        /// place of the file.
+        options: DownloadOptions,
     },
     /// Runs an agent of the given type.
     AgentTool {
@@ -128,14 +144,16 @@ pub enum Actor {
     WebSearch(WebSearchOptions),
     /// Runs the action once for each line of its input, with that line as
     /// the input. Carries the outputs of all runs, in order, one after the
-    /// other, as output.
-    ForEach(Box<Actor>),
+    /// other, as output (see [`ForEachOptions`]).
+    ForEach(Box<Actor>, ForEachOptions),
     /// Reads a text file. The path is `path`, or else the input of the
     /// action. Carries the content of the file, unchanged, as output.
     ReadFile {
         /// The path from the action statement. `None` reads the path from
         /// the input.
         path: Option<String>,
+        /// From `sandbox=workdir`: read only in the working directory.
+        sandbox: bool,
     },
     /// Lists the files of one directory whose names match a glob pattern,
     /// without going into subdirectories. Carries one path per line, sorted
@@ -153,6 +171,8 @@ pub enum Actor {
     WriteFile {
         /// The path of the file.
         path: String,
+        /// From `sandbox=workdir`: write only in the working directory.
+        sandbox: bool,
     },
     /// Runs a command in bash inside the macOS sandbox (`sandbox-exec`), with
     /// the profile [`SANDBOX_PROFILE`]. Carries stdout as output.
@@ -247,7 +267,8 @@ impl Actor {
     /// - [`Actor::DownloadFromUrl`] sends a `GET` request, saves the response
     ///   body to a file, and returns the file path. The file is in
     ///   `output_dir`, or in `atama/` in the system temp directory, and is
-    ///   named after the last part of the URL path. It ignores `input`.
+    ///   named after the last part of the URL path. Without a URL, the URL
+    ///   is `input` (see [`mod@crate::download`]).
     /// - [`Actor::AgentTool`] runs an [`AgentToolLoop`] with `params` and
     ///   `input`, and returns the final reply of the model.
     /// - [`Actor::TavilySearch`] sends a Tavily search request and returns the
@@ -316,7 +337,14 @@ impl Actor {
                 auth,
                 mime,
                 output_dir,
-            } => download(url, auth.as_ref(), mime.as_deref(), output_dir.as_deref()),
+                options,
+            } => download::download(
+                download::address(url.as_deref(), input)?,
+                auth.as_ref(),
+                mime.as_deref(),
+                output_dir.as_deref(),
+                options,
+            ),
             Actor::AgentTool { .. } | Actor::ClaudeAgent { .. } => self
                 .act_round(input, debug, progress, RoundLimits::default())
                 .into_result(),
@@ -337,12 +365,12 @@ impl Actor {
                 SearchConfig::from_params(params, input, |name| std::env::var(name).ok())?.search()
             }
             Actor::WebSearch(options) => options.search(&|name| std::env::var(name).ok(), debug),
-            Actor::ForEach(action) => for_each(action, input, debug, progress),
-            Actor::ReadFile { path } => read_file(path.as_deref(), input),
+            Actor::ForEach(action, options) => for_each(action, *options, input, debug, progress),
+            Actor::ReadFile { path, sandbox } => read_file(path.as_deref(), *sandbox, input),
             Actor::ListFiles { dir, pattern } => {
                 list_files::list_files(dir.as_deref(), pattern, input)
             }
-            Actor::WriteFile { path } => write_file(path, input),
+            Actor::WriteFile { path, sandbox } => write_file(path, *sandbox, input),
             Actor::MockPlaceholder => Ok(input.to_string()),
             Actor::MockFail => Err("mock failure".to_string()),
         }
@@ -482,8 +510,14 @@ pub fn run_looped(
 /// `progress` go to each run.
 ///
 /// Fails at the first run that fails, and says which line it was.
+///
+/// With `max_items`, only the first lines run. With `continue_on_error`, a
+/// failed run does not stop the others, and the output has one JSON line for
+/// each line of `input`, also for a line after `max_items`:
+/// `{"item": <line>, "output": <text>}` or `{"item": <line>, "error": <text>}`.
 fn for_each(
     action: &Actor,
+    options: ForEachOptions,
     input: &str,
     mut debug: Option<&mut dyn Write>,
     progress: &ActionProgress,
@@ -494,12 +528,27 @@ fn for_each(
         .filter(|line| !line.trim().is_empty())
         .enumerate()
     {
-        let item = action
-            .act_reported(
+        let skipped = options.max_items.filter(|max| index >= *max);
+        if skipped.is_some() && !options.continue_on_error {
+            break;
+        }
+        let result = match skipped {
+            Some(max) => Err(format!("not run, because of `max_items={max}`")),
+            None => action.act_reported(
                 line,
                 debug.as_mut().map(|out| &mut **out as &mut dyn Write),
                 progress,
-            )
+            ),
+        };
+        if options.continue_on_error {
+            let json = match result {
+                Ok(text) => serde_json::json!({"item": line, "output": text}),
+                Err(error) => serde_json::json!({"item": line, "error": error}),
+            };
+            output.push_str(&format!("{json}\n"));
+            continue;
+        }
+        let item = result
             .map_err(|err| format!("`foreach` failed at item {} (`{line}`): {err}", index + 1))?;
         output.push_str(&item);
         if !item.ends_with('\n') {
@@ -515,8 +564,9 @@ fn for_each(
 /// is not part of it.
 ///
 /// Fails if `path` is `None` and `input` has no path or more than one line,
-/// or the file cannot be read or is not UTF-8 text.
-fn read_file(path: Option<&str>, input: &str) -> Result<String, String> {
+/// or the file cannot be read or is not UTF-8 text. With `sandbox`, it also
+/// fails if the file is outside the working directory.
+fn read_file(path: Option<&str>, sandbox: bool, input: &str) -> Result<String, String> {
     let path = match path {
         Some(path) => path,
         None => {
@@ -534,6 +584,9 @@ fn read_file(path: Option<&str>, input: &str) -> Result<String, String> {
             path
         }
     };
+    if sandbox {
+        Sandbox::new(&crate::protect::working_dir()?)?.check_read(path)?;
+    }
     fs::read_to_string(path).map_err(|err| format!("cannot read file `{path}`: {err}"))
 }
 
@@ -542,8 +595,12 @@ fn read_file(path: Option<&str>, input: &str) -> Result<String, String> {
 /// file is replaced.
 ///
 /// Fails if a parent directory cannot be made or the file cannot be
-/// written.
-fn write_file(path: &str, input: &str) -> Result<String, String> {
+/// written. With `sandbox`, it also fails if the file is outside the working
+/// directory or in `.atama/`.
+fn write_file(path: &str, sandbox: bool, input: &str) -> Result<String, String> {
+    if sandbox {
+        Sandbox::new(&crate::protect::working_dir()?)?.check_write(path)?;
+    }
     if let Some(parent) = Path::new(path)
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -815,53 +872,6 @@ fn wait_until(
     }
 }
 
-/// Saves the response body to a file, overwriting any file with the same
-/// name, and returns the file path.
-fn download(
-    url: &str,
-    auth: Option<&Auth>,
-    mime: Option<&str>,
-    output_dir: Option<&str>,
-) -> Result<String, String> {
-    let agent = agent();
-    let mut request = with_auth(&agent, agent.get(url), auth)?;
-    if let Some(mime) = mime {
-        request = request.header("Accept", mime);
-    }
-    let mut response = request
-        .call()
-        .map_err(|err| format!("request to `{url}` failed: {err}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!("`{url}` responded with {status}: {}", body.trim()));
-    }
-
-    let dir = output_dir.map_or_else(|| std::env::temp_dir().join("atama"), PathBuf::from);
-    fs::create_dir_all(&dir)
-        .map_err(|err| format!("cannot create directory `{}`: {err}", dir.display()))?;
-    let path = dir.join(file_name_from_url(url));
-    let mut file = File::create(&path)
-        .map_err(|err| format!("cannot create file `{}`: {err}", path.display()))?;
-    // Stream to the file, so a large download does not have to fit in memory.
-    io::copy(&mut response.body_mut().as_reader(), &mut file)
-        .map_err(|err| format!("cannot save `{url}` to `{}`: {err}", path.display()))?;
-    Ok(path.display().to_string())
-}
-
-/// The last part of the URL path, or `download` if it is empty or not a safe
-/// file name.
-fn file_name_from_url(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or_default();
-    let path = path.split_once("://").map_or(path, |(_, rest)| rest);
-    let name = path.split_once('/').map_or("", |(_, path)| path);
-    let name = name.rsplit('/').next().unwrap_or_default();
-    match name {
-        "" | "." | ".." => "download".to_string(),
-        name => name.to_string(),
-    }
-}
-
 /// An HTTP client that returns 4xx and 5xx responses instead of an error, so
 /// the error message can include the response body.
 fn call_api(verb: &ApiVerb, url: &str, body: &str, auth: Option<&Auth>) -> Result<String, String> {
@@ -891,7 +901,7 @@ fn send(
 }
 
 /// Adds the authentication header for `auth` to the request.
-fn with_auth<B>(
+pub(crate) fn with_auth<B>(
     agent: &Agent,
     request: RequestBuilder<B>,
     auth: Option<&Auth>,

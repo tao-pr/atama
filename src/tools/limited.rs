@@ -42,7 +42,7 @@ impl TotalCalls {
     /// cannot both get the last call.
     fn take(&self) -> bool {
         self.used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 (used < self.max).then_some(used + 1)
             })
             .is_ok()

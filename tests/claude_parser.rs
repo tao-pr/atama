@@ -95,7 +95,7 @@ fn a_foreach_claude_agent_gets_its_profile_and_schema() {
         "{CONFIG}```json:paper\n{{\"type\": \"object\"}}\n```\n# Job\n## A\n- actions:\n  \
          - foreach agent:claude-agent\n    - model=claude\n    - output_schema=paper\n"
     );
-    let Actor::ForEach(inner) = first_action(&text) else {
+    let Actor::ForEach(inner, _) = first_action(&text) else {
         panic!("expected foreach");
     };
     let Actor::ClaudeAgent {

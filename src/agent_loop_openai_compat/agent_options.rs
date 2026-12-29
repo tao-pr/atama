@@ -360,11 +360,7 @@ impl AutonomousOptions {
                 None => Vec::new(),
                 Some(value) => crate::protect::parse_patterns(&value)?,
             },
-            sandbox: match values.sandbox.as_deref() {
-                None => false,
-                Some(crate::sandbox::WORKDIR) => true,
-                Some(other) => return Err(format!("`sandbox={other}` is not `workdir`")),
-            },
+            sandbox: crate::sandbox::Sandbox::parse_option(values.sandbox.as_deref())?,
             budget_name: values.budget_name,
             judge_model: values.judge_model,
         })

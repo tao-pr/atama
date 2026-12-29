@@ -12,6 +12,10 @@
 //! - The agent cannot write `.atama/`, so it cannot change the state of its
 //!   own run.
 //!
+//! The actions `read_file`, `write_file` and `download` have the option
+//! `sandbox=workdir` too, for a file or a directory that an agent made: an
+//! agent can put a link to another place there.
+//!
 //! `web_search` does not change, because Atama itself sends the search.
 //! `protect=` works together with the sandbox: its rules come after the
 //! rules of the sandbox (see [`crate::protect`]).
@@ -67,6 +71,15 @@ impl Sandbox {
         }
         let state = Protect::new(&[STATE_DIR.to_string()], &root)?;
         Ok(Sandbox { root, state })
+    }
+
+    /// Reads the value of an option `sandbox=`: whether the sandbox is on.
+    pub fn parse_option(value: Option<&str>) -> Result<bool, String> {
+        match value {
+            None => Ok(false),
+            Some(WORKDIR) => Ok(true),
+            Some(other) => Err(format!("`sandbox={other}` is not `{WORKDIR}`")),
+        }
     }
 
     /// Makes sure that this system can run a command in the sandbox.
