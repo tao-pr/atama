@@ -169,6 +169,12 @@ impl Protect {
     /// denies writes to the protected paths and the paths below them, and
     /// writes to the directories above them, such as a rename.
     pub fn sandbox_profile(&self) -> String {
+        format!("(version 1)\n(allow default)\n{}", self.deny_rules())
+    }
+
+    /// The rules of a macOS sandbox profile that deny these writes. They
+    /// must come after the rules that allow writes.
+    pub fn deny_rules(&self) -> String {
         let quoted = |sources: Vec<&str>| {
             let sources: Vec<String> = sources.iter().map(|s| format!("#\"{s}\"")).collect();
             sources.join(" ")
@@ -176,7 +182,7 @@ impl Protect {
         let paths = quoted(self.rules.iter().map(|(_, regex)| regex.as_str()).collect());
         let parents = quoted(self.parents.iter().map(String::as_str).collect());
         format!(
-            "(version 1)\n(allow default)\n(deny file-write* (regex {paths}))\n\
+            "(deny file-write* (regex {paths}))\n\
              (deny file-write* (require-all (vnode-type DIRECTORY) (regex {parents})))\n"
         )
     }
@@ -264,16 +270,35 @@ fn absolute_parts(pattern: &str, cwd: &Path) -> Result<(Vec<String>, usize), Str
     Ok((absolute, fixed))
 }
 
+/// The most symbolic links that [`real_path`] follows by itself.
+const MAX_LINKS: usize = 40;
+
 /// The real path of `path`, without symbolic links. The parts that do not
-/// exist yet stay as they are.
+/// exist yet stay as they are. A symbolic link to a path that does not exist
+/// becomes that path, because a write through the link makes it.
 ///
-/// Fails if a `..` follows a directory that does not exist.
-fn real_path(path: &Path) -> Result<PathBuf, String> {
+/// Fails if a `..` follows a directory that does not exist, or the links
+/// have no end.
+pub(crate) fn real_path(path: &Path) -> Result<PathBuf, String> {
     let mut existing = path.to_path_buf();
     let mut missing: Vec<OsString> = Vec::new();
+    let mut links = 0;
     let mut real = loop {
         if let Ok(real) = existing.canonicalize() {
             break real;
+        }
+        if let Ok(target) = existing.read_link() {
+            links += 1;
+            if links > MAX_LINKS {
+                return Err(format!(
+                    "cannot resolve `{}`, because it has too many symbolic links",
+                    path.display()
+                ));
+            }
+            existing.pop();
+            // An absolute target replaces the path.
+            existing.push(target);
+            continue;
         }
         match existing.file_name() {
             Some(name) => missing.push(name.to_owned()),

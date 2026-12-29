@@ -6,6 +6,8 @@
 //! `local_web_search`, so it does not clash with the native `web_search`
 //! of Claude.
 
+use std::time::Instant;
+
 use serde_json::{Value, json};
 
 use super::{Tool, string_argument, truncate};
@@ -21,6 +23,8 @@ type Env = Box<dyn Fn(&str) -> Option<String>>;
 pub struct WebSearch {
     base_url: String,
     env: Env,
+    /// The end of the time limit of the run, if set.
+    deadline_time: Option<Instant>,
 }
 
 impl Default for WebSearch {
@@ -41,6 +45,7 @@ impl WebSearch {
         WebSearch {
             base_url: base_url.into(),
             env: Box::new(env),
+            deadline_time: None,
         }
     }
 }
@@ -74,8 +79,9 @@ impl Tool for WebSearch {
     }
 
     /// Fails if the query is empty, `max_results` is not a number from 1 to
-    /// [`MAX_SEARCH_RESULTS`], the environment has no API key, or the search
-    /// fails.
+    /// [`MAX_SEARCH_RESULTS`], the environment has no API key, the search
+    /// fails, or it does not end in [`tavily::SEARCH_TIME_LIMIT`] or in the
+    /// time that is left for the run.
     fn call(&mut self, arguments: &Value) -> Result<String, String> {
         let query = string_argument(arguments, "query")?;
         if query.trim().is_empty() {
@@ -100,8 +106,19 @@ impl Tool for WebSearch {
             fetch_content: false,
             base_url: self.base_url.clone(),
         };
-        let body = options.search(&*self.env, None)?;
+        let mut limit = tavily::SEARCH_TIME_LIMIT;
+        if let Some(deadline_time) = self.deadline_time {
+            limit = limit.min(deadline_time.saturating_duration_since(Instant::now()));
+            if limit.is_zero() {
+                return Err("the time limit of the run is used".to_string());
+            }
+        }
+        let body = options.search_within(&*self.env, None, limit)?;
         Ok(truncate(body))
+    }
+
+    fn set_deadline_time(&mut self, deadline_time: Option<Instant>) {
+        self.deadline_time = deadline_time;
     }
 
     fn read_only(&self) -> bool {

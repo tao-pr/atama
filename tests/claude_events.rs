@@ -72,9 +72,12 @@ fn reads_the_permission_of_a_native_tool_call() {
 #[test]
 fn reads_tool_results_and_custom_tool_calls() {
     assert_eq!(
-        parse(json!({"type": "agent.tool_result", "id": "sevt_4", "is_error": true})),
+        parse(
+            json!({"type": "agent.tool_result", "id": "sevt_4", "tool_use_id": "sevt_3", "is_error": true})
+        ),
         SessionEvent::AgentToolResult {
             id: "sevt_4".into(),
+            tool_use_id: Some("sevt_3".into()),
             is_error: true
         }
     );
@@ -82,6 +85,7 @@ fn reads_tool_results_and_custom_tool_calls() {
         parse(json!({"type": "agent.tool_result", "id": "sevt_5"})),
         SessionEvent::AgentToolResult {
             id: "sevt_5".into(),
+            tool_use_id: None,
             is_error: false
         }
     );

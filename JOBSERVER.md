@@ -16,7 +16,7 @@ write the files of the root.
 - `atama jobserver start` runs the server. It holds a lock on `jobserver.lock`, so only one server runs for a root.
 - Each job runs as a normal `atama run` process, in its own session. Its output goes to `<id>.log` next to the job file.
 - The state of each job run goes to `runs/<id>/`, so `ps` can show it.
-- `list`, `ps` and `logs` only read files, so they also work when no server runs.
+- `list`, `ps`, `logs` and `summary` only read files, so they also work when no server runs.
 
 ### Try the sample root
 
@@ -101,9 +101,13 @@ one `<key>: <value>` line for each setting, and only `at` is necessary:
 at: 2026-12-14T02:00:00+01:00
 workdir: /Users/me/code/docs
 max_restarts: 3
+max_time: 2h
 on_failed_job: retry
 args: --keep-runs 5
 ```
+
+`submit` has a flag for each line except `args`: `--at`, `--workdir`,
+`--max-restarts`, `--max-time` and `--on-failed-job`.
 
 You can also copy a job file and write its schedule file by hand. Write the job
 file first, and name it with the job ID of its title.
@@ -176,7 +180,45 @@ A job goes to `failed/` without a second attempt in these cases:
 
 - The job cannot start, for example because its `workdir` is missing. A second start fails in the same way.
 - You moved the job file out of `running/` while the job ran.
+- The job used its time limit (see [Time limit of a job](#time-limit-of-a-job)).
 - A requeue cannot move the job to `pending/`, for example because a file with the same name is there. The log of the job names the error.
+
+## Time limit of a job
+
+```sh
+atama jobserver submit report.md --at now --max-time 2h --max-restarts 0
+```
+
+`--max-time` limits the time of the whole job, as `90s`, `20m` or `2h`. Without
+it, a job has no time limit. The time starts at the first start of the job:
+
+- Each restart and the second attempt use the same time. They do not get new time.
+- The time in `pending/` does not count, also after a requeue.
+- The clock of the system counts, so the time while the Mac sleeps counts too.
+
+At the first tick after the limit, the server sends `SIGTERM` to the process
+group of the job, as for a cancel. If the job still runs 30 seconds later, the
+server sends `SIGKILL`. The job then goes to `failed/`:
+
+- Its status file and `list --json` have `timed_out: true`, and `list` shows `143, timed out` in the column `EXIT`.
+- Its log has the lines `time limit of 2h, SIGTERM to the process group <pid>` and `exit 143 after 2h00m, timed out`.
+- It gets no restart and no second attempt, also with `on_failed_job: retry`.
+
+Some jobs reach the limit in a special case:
+
+- A job that ends with exit status 0 goes to `done/`, also if it ends at the moment of the signal.
+- A cancelled job goes to `cancelled/`, also if it used its time.
+- If no server ran at the limit, the next server stops the job at its start. It does not start a lost job again after the limit.
+- To run the job again, submit it again. It then gets its whole time.
+
+The server reads `max_time:` when the job starts, so a change of the schedule
+file does not change a job that runs. After a `SIGKILL`, a command that the job
+started can still run, because Atama had no time to stop it.
+
+`max_time=` of an `autonomous` agent is a different limit. At its end, only the
+agent stops, and the job goes on (see [Time limit](ACTIONS.md#time-limit)).
+Set `--max-time` higher than the sum of the limits of the agents, so that the
+job can finish and write its results.
 
 ## Cancel a job
 
@@ -233,7 +275,7 @@ does the same for a job file that you put into `running/` yourself:
 The server restarts a lost job up to `max_restarts:` times (default 3), and then
 moves it to `failed/`. A restart is not an attempt, so the job still gets its
 retry. To restart no lost job, give `--ignore-failed-jobs` or set
-`ignore_failed_job: true`.
+`ignore_failed_job: true`. For one job, give `--max-restarts 0` to `submit`.
 
 A restart or a second attempt runs the whole job again. Use `skip_if:` for tasks
 whose work must not run twice.
@@ -265,8 +307,181 @@ job is in an ended folder. A requeued job goes back to `pending/` with its log,
 so `--follow` waits for its second start and prints both attempts. The exit
 status is 0 for a job that ends in `done/`, and 1 for another job.
 
-For `ps <id>` and `logs`, the exit status is 2 if no job has the ID. `tail -f` on
+For `ps <id>`, `logs` and `summary`, the exit status is 2 if no job has the ID. `tail -f` on
 a log also works, but `tail -F` stops when the server moves the log.
+
+## Summary of a job
+
+`summary` adds up all runs of one job, with each retry and each restart. It works
+for an ended job and for a running job:
+
+```sh
+# Print the totals, the tasks, the models, the tools and the failures
+atama jobserver summary build-docs
+
+# Print the full summary as JSON
+atama jobserver summary build-docs --json
+
+# Print only the calls of each tool (needs jq)
+atama jobserver summary build-docs --json | jq .tool_calls.by_tool
+```
+
+The exit status is 0 if the job exists, also for a failed job. Read `state` to
+get the result.
+
+Each run also writes its own summary to `summary.json` in its run directory when
+it ends. After a `kill -9`, this file does not exist, but `summary` still works.
+
+This is a part of the JSON of a job whose first task needed a retry:
+
+```json
+{
+  "schema": 1,
+  "id": "demo-report",
+  "state": "done",
+  "exit_code": 0,
+  "wall_s": 2,
+  "cpu": { "user_s": 0.075, "system_s": 0.085, "total_s": 0.16 },
+  "tokens": 1710,
+  "cost_usd": null,
+  "models": [
+    { "model": "qwen3-coder", "profile": "local", "agent_runs": 1, "tokens": 1710 }
+  ],
+  "judge_models": [],
+  "tool_calls": {
+    "calls": 2, "failed": 1, "denied": 0,
+    "by_tool": { "bash": { "calls": 2, "failed": 1, "denied": 0 } }
+  },
+  "failures": [
+    {
+      "time": "2026-12-28T15:35:31+01:00",
+      "run_id": "20261228-153529-42584",
+      "task": "Fetch", "restarts": 0, "attempt": 1, "action": 0,
+      "kind": "action",
+      "error": "`sh` failed with exit status: 1: source not ready"
+    }
+  ],
+  "missing_runs": [],
+  "runs": ["..."]
+}
+```
+
+### The job
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | number | The version of the format, now 1. |
+| `id` | text | The ID of the job. |
+| `state` | text | The folder of the job: `pending`, `running`, `done`, `failed` or `cancelled`. |
+| `trigger_at`, `started_at`, `ended_at` | time or `null` | The times of the status file. |
+| `exit_code` | number or `null` | The exit status of the job process. |
+| `starts` | number | The starts in this attempt: 1, and 1 more for each restart of a lost job. |
+| `attempt` | number | 2 after a retry or a requeue by the server, else 1. |
+| `wall_s` | number | The seconds of all runs together, without the time in the queue. |
+| `cpu` | object or `null` | `user_s`, `system_s` and `total_s`: the CPU seconds of Atama and its commands on this machine. |
+| totals | | See [The totals](#the-totals). |
+| `failures` | list | All failures, run by run. See [A failure](#a-failure). |
+| `missing_runs` | list of text | The IDs of the runs whose state does not exist or does not read. |
+| `runs` | list | One object for each run, the oldest first. |
+
+A time is text with an offset, as in `2026-12-28T15:35:29+01:00`.
+
+### A run
+
+`summary.json` in a run directory has the same object.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema` | number | The version of the format, now 1. |
+| `run_id` | text | The ID of the run, and the name of its directory. |
+| `job`, `file` | text | The title of the job, and its job file at the start. |
+| `status` | text | `running`, `succeeded`, `failed`, `died`, `stopped` or `stale`. |
+| `started_at`, `ended_at` | time or `null` | The start and the end. |
+| `wall_s` | number | The seconds of the run. |
+| `cpu` | object or `null` | The same as for the job. |
+| `restarts` | number | The restarts of the job by a `restart` hook. |
+| totals | | See [The totals](#the-totals). |
+| `failures` | list | The failures of the run, the oldest first, without `run_id`. |
+| `tasks` | list | One object for each task, in the order of the job file. |
+
+### A task, an attempt and an action
+
+A task has `id`, `status`, `elapsed_s` (the seconds of all its attempts), the
+totals and `attempts`. A task that did not start has no attempts.
+
+The status `time_up` means that an `autonomous` agent used its time limit. It
+counts as a success, so the job goes on, and it is not in `failures`. But the
+success checks of the agent did not pass, so its results can be incomplete.
+
+An attempt has these fields. It has no totals:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `restarts` | number | The restarts of the job before the attempt. |
+| `attempt` | number | The number of the attempt, from 1. It starts again after a restart of the job. |
+| `status` | text | `running`, `succeeded`, `time_up` or `failed`. |
+| `started_at`, `ended_at` | time or `null` | The start and the end. |
+| `elapsed_s` | number | The seconds of the attempt. |
+| `actions` | list | One object for each action. |
+
+An action has these fields, and the totals:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `index` | number | The position in the task, from 0. |
+| `action` | text | The action with its options. |
+| `status` | text | `pending`, `running`, `succeeded`, `time_up`, `failed` or `not_run`. |
+| `started_at`, `ended_at` | time or `null` | The start and the end. |
+| `elapsed_s` | number or `null` | The seconds of the action. |
+| `error` | text or `null` | The error of a failed action. |
+| `agent` | text or `null` | The agent type, as in `coder`. |
+
+### The totals
+
+The job, each run, each task and each action have these fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `tokens` | number | All tokens, also those of the judges. |
+| `cost_usd` | number or `null` | The cost. Only a `claude-agent` action has one. |
+| `models` | list | One object for each model: `model` (the model ID or `null`), `profile`, `agent_runs` and `tokens`. |
+| `judge_models` | list of text | The model IDs of the judges of `judge_model`. |
+| `tool_calls` | object | `calls`, `failed` and `denied` for all tools, and the same three numbers for each tool in `by_tool`. |
+
+`calls` includes the failed and the denied calls. A long loop or a `foreach` has
+one agent run for each round or item.
+
+### A failure
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `time` | time or `null` | The time of the failure. |
+| `run_id` | text | The run. Only the list of the job has it. |
+| `task` | text or `null` | The ID of the task. |
+| `restarts`, `attempt` | number or `null` | The attempt of the task. |
+| `action` | number or `null` | The `index` of the action. |
+| `kind` | text | The kind of the failure. |
+| `error` | text or `null` | The full error, which can have more than one line. |
+
+The `kind` is one of these values:
+
+- `action`: an action failed.
+- `task`: a task failed without a failed action. The log has the reason.
+- `check`: a final check of an agent failed. The agent can continue after it.
+- `round`: a round of a long loop did not pass its checks.
+- `run`: the process of a run ended without a result.
+
+A job that succeeded can have failures, for example from an attempt before a
+retry.
+
+### Limits of the values
+
+- The times have whole seconds, so a duration can be wrong by 1 second.
+- The CPU time of a command counts when the command ends. A background process that Atama does not wait for does not count.
+- The CPU time does not include a model server or the cloud container of a Claude agent. Atama does not measure the GPU.
+- The tokens of a judge count for the model of the agent.
+- If a model server sends no token count, its tokens count as 0.
+- A run of an older Atama has no CPU time and no model ID. Its tool calls have the name `unknown`, and only the last attempt of each task counts.
 
 ## Settings
 

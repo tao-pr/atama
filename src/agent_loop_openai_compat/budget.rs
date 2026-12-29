@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 use super::agent_options::format_duration;
 
+/// The time before the end of the time limit at which an `autonomous` agent
+/// gets a message to save its results (see [`RunBudget::time_warning`]).
+pub const TIME_WARNING: Duration = Duration::from_secs(10 * 60);
+
 /// The limits of one run, and what the run used of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunBudget {
@@ -112,6 +116,16 @@ impl RunBudget {
             }
             _ => Ok(()),
         }
+    }
+
+    /// The time that is left at `now`, and the time limit, if at most
+    /// [`TIME_WARNING`] is left. With a time limit below twice that time, it
+    /// waits until half of the limit is left, so that a short run can work
+    /// before the warning.
+    pub fn time_warning(&self, now: Instant) -> Option<(Duration, Duration)> {
+        let (used, max) = self.time_usage(now)?;
+        let left = max.saturating_sub(used);
+        (left <= TIME_WARNING.min(max / 2)).then_some((left, max))
     }
 
     /// The end of the time limit, if a limit is set.

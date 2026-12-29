@@ -20,20 +20,23 @@
 //!   - `bash-sandbox <cmd> [params...]` is [`Actor::BashSandbox`].
 //!   - `api_call <verb> <url> [payload=<text>] [input_file=<path>]
 //!     [auth=bearer:<token>]` is [`Actor::ApiCall`].
-//!   - `download <url> [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]`
-//!     is [`Actor::DownloadFromUrl`].
+//!   - `download [url] [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]
+//!     [options...]` is [`Actor::DownloadFromUrl`]. Without a URL, the action
+//!     reads the URL from its input. The other options are
+//!     [`DownloadOptions`].
 //!   - `tavily_search [options...] [query...]` is [`Actor::TavilySearch`].
 //!   - `websearch topic=<text> [max_results=<n>] [fetch_content=<true|false>]
 //!     [base_url=<url>]` is [`Actor::WebSearch`].
-//!   - `read_file [path]` is [`Actor::ReadFile`]. A path with spaces is in
+//!   - `read_file [path] [sandbox=workdir]` is [`Actor::ReadFile`]. A path with spaces is in
 //!     quotes. Without a path, the action reads the path from its input.
 //!   - `list_files [dir=<path>] [pattern=<glob>]` is [`Actor::ListFiles`].
 //!     Without `dir=`, the action reads the directory from its input. The
 //!     default pattern is `*`.
-//!   - `write_file <path>` is [`Actor::WriteFile`]. A path with spaces is in
+//!   - `write_file <path> [sandbox=workdir]` is [`Actor::WriteFile`]. A path with spaces is in
 //!     quotes.
-//!   - `foreach <action>` is [`Actor::ForEach`]. The action after `foreach`
-//!     is any other action, as in `foreach bash wc -c`.
+//!   - `foreach [max_items=<n>] [on_error=<stop|continue>] <action>` is
+//!     [`Actor::ForEach`]. The action is any other action, as in
+//!     `foreach bash wc -c`.
 //!   - `mock fail` is [`Actor::MockFail`]. `mock` with any other parameters
 //!     is [`Actor::MockPlaceholder`].
 //!   - `agent:<type>` is [`Actor::AgentTool`]. The type is `coder`,
@@ -62,16 +65,18 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use crate::actor::{Actor, AgentType, ApiVerb, Auth, CLAUDE_AGENT, list_files};
+use crate::actor::{Actor, AgentType, ApiVerb, Auth, CLAUDE_AGENT, ForEachOptions, list_files};
 use crate::agent_loop_claude::definition::EnvironmentDefinition;
 use crate::agent_loop_claude::env_block;
 use crate::agent_loop_claude::options::ClaudeAgentConfig;
 use crate::agent_loop_openai_compat::agent_options::AgentConfig;
 use crate::budget_block::{self, BudgetBlocks};
+use crate::download::DownloadOptions;
 use crate::job::{Event, Hook, Job, SkipIf, Task, Trigger};
 use crate::loop_block::{self, LoopBlock, LoopBlocks};
 use crate::passer::Passer;
 use crate::profile::{self, Profiles};
+use crate::sandbox::Sandbox;
 use crate::schema::{self, Schemas};
 use crate::websearch::{self, WebSearchOptions};
 
@@ -641,7 +646,7 @@ fn parse_action(
     let mut actor: Actor = parse_value(value, line, "action")?;
     // The agent of a `foreach` action needs its profile too.
     let agent_actor = match &mut actor {
-        Actor::ForEach(inner) => inner.as_mut(),
+        Actor::ForEach(inner, _) => inner.as_mut(),
         other => other,
     };
     match agent_actor {
@@ -670,7 +675,7 @@ fn parse_action(
         }
         _ => None,
     };
-    if looped.is_some() && matches!(actor, Actor::ForEach(_)) {
+    if looped.is_some() && matches!(actor, Actor::ForEach(..)) {
         return Err(error(
             "`foreach` cannot run an action with `loop=`, because each line would run a long \
              loop"
@@ -678,7 +683,7 @@ fn parse_action(
         ));
     }
     let agent_actor = match &mut actor {
-        Actor::ForEach(inner) => inner.as_mut(),
+        Actor::ForEach(inner, _) => inner.as_mut(),
         other => other,
     };
     match agent_actor {
@@ -1062,21 +1067,46 @@ impl FromStr for Actor {
                 })
             }
             "download" => {
-                let [url, options @ ..] = params.as_slice() else {
+                // The first param is the URL, unless it is an option. A URL can
+                // have a `=` too, but only after its `://`.
+                let is_option = |param: &str| {
+                    param
+                        .split_once('=')
+                        .is_some_and(|(key, _)| !key.contains("://"))
+                };
+                let (url, options) = match params.split_first() {
+                    Some((url, options)) if !is_option(url) => (Some(url.to_string()), options),
+                    _ => (None, params.as_slice()),
+                };
+                let mut keys = vec!["mime", "output_dir", "auth"];
+                keys.extend(DownloadOptions::KEYS);
+                let mut options = parse_options(options, &keys)?;
+                let auth = options
+                    .remove("auth")
+                    .map(|auth| parse_auth(&auth))
+                    .transpose()?;
+                if auth.is_some() && url.is_none() {
                     return Err(
-                        "`download` needs a URL, as in `download https://example.com/a.zip`"
+                        "`download` with `auth=` needs a URL in the job file, because a URL \
+                         from the input can send the token to any server"
                             .to_string(),
                     );
-                };
-                let mut options = parse_options(options, &["mime", "output_dir", "auth"])?;
+                }
+                let (mime, output_dir) = (options.remove("mime"), options.remove("output_dir"));
+                let options = DownloadOptions::from_values(|key| options.remove(key))?;
+                if options.sandbox && output_dir.is_none() {
+                    return Err(
+                        "`download` with `sandbox=workdir` needs `output_dir=`, because the \
+                         default directory is outside the working directory"
+                            .to_string(),
+                    );
+                }
                 Ok(Actor::DownloadFromUrl {
-                    url: url.to_string(),
-                    auth: options
-                        .remove("auth")
-                        .map(|auth| parse_auth(&auth))
-                        .transpose()?,
-                    mime: options.remove("mime"),
-                    output_dir: options.remove("output_dir"),
+                    url,
+                    auth,
+                    mime,
+                    output_dir,
+                    options,
                 })
             }
             "tavily_search" => Ok(Actor::TavilySearch {
@@ -1097,16 +1127,17 @@ impl FromStr for Actor {
                 if rest.trim().is_empty() {
                     return Err("`foreach` needs an action, as in `foreach bash wc -c`".to_string());
                 }
+                let (options, rest) = foreach_options(rest)?;
                 let action: Actor = rest.parse()?;
-                if matches!(action, Actor::ForEach(_)) {
+                if matches!(action, Actor::ForEach(..)) {
                     return Err("`foreach` cannot run another `foreach`".to_string());
                 }
-                Ok(Actor::ForEach(Box::new(action)))
+                Ok(Actor::ForEach(Box::new(action), options))
             }
-            "read_file" => match split_quoted(rest)?.as_slice() {
-                [] => Ok(Actor::ReadFile { path: None }),
-                [path] => Ok(Actor::ReadFile {
-                    path: Some(path.clone()),
+            "read_file" => match file_params(rest)? {
+                (sandbox, params) if params.len() < 2 => Ok(Actor::ReadFile {
+                    path: params.into_iter().next(),
+                    sandbox,
                 }),
                 _ => Err(
                     "`read_file` takes one path, as in `read_file ./notes.txt`. \
@@ -1127,9 +1158,12 @@ impl FromStr for Actor {
                     pattern,
                 })
             }
-            "write_file" => match split_quoted(rest)?.as_slice() {
-                [path] => Ok(Actor::WriteFile { path: path.clone() }),
-                [] => Err(
+            "write_file" => match file_params(rest)? {
+                (sandbox, params) if params.len() == 1 => Ok(Actor::WriteFile {
+                    path: params.into_iter().next().unwrap_or_default(),
+                    sandbox,
+                }),
+                (_, params) if params.is_empty() => Err(
                     "`write_file` needs a path, as in `write_file ./output/result.txt`".to_string(),
                 ),
                 _ => Err(
@@ -1168,6 +1202,59 @@ impl FromStr for Actor {
             },
         }
     }
+}
+
+/// Reads the options of `foreach` at the start of `text`, and returns them
+/// with the rest, the action: `max_items=5 bash wc` gives the limit 5 and
+/// `bash wc`.
+fn foreach_options(text: &str) -> Result<(ForEachOptions, &str), String> {
+    let mut options = ForEachOptions::default();
+    let mut rest = text.trim_start();
+    let mut seen = Vec::new();
+    loop {
+        let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let Some((key @ ("max_items" | "on_error"), value)) = word.split_once('=') else {
+            break;
+        };
+        if seen.contains(&key) {
+            return Err(format!("option `{key}` of `foreach` is set twice"));
+        }
+        seen.push(key);
+        match (key, value) {
+            ("on_error", "continue") => options.continue_on_error = true,
+            ("on_error", "stop") => {}
+            ("on_error", _) => {
+                return Err(format!("`on_error={value}` is not `stop` or `continue`"));
+            }
+            _ => {
+                let max = value.parse().ok().filter(|max| *max > 0);
+                options.max_items = Some(
+                    max.ok_or_else(|| format!("`max_items={value}` is not a positive number"))?,
+                );
+            }
+        }
+        rest = after.trim_start();
+    }
+    if rest.is_empty() {
+        return Err("`foreach` needs an action, as in `foreach bash wc -c`".to_string());
+    }
+    Ok((options, rest))
+}
+
+/// Reads the params of `read_file` and `write_file`: whether
+/// `sandbox=workdir` is set, and the other params. A path that starts with
+/// `sandbox=` needs `./` before it.
+fn file_params(rest: &str) -> Result<(bool, Vec<String>), String> {
+    let (options, params): (Vec<String>, Vec<String>) = split_quoted(rest)?
+        .into_iter()
+        .partition(|param| param.starts_with("sandbox="));
+    if options.len() > 1 {
+        return Err("option `sandbox` is set twice".to_string());
+    }
+    let value = options
+        .first()
+        .and_then(|option| option.strip_prefix("sandbox="));
+    Ok((Sandbox::parse_option(value)?, params))
 }
 
 /// Reads one item of the list of options of an agent action. If the value

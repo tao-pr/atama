@@ -1183,7 +1183,22 @@ fn reports_the_session_turns_tokens_tools_and_checks() {
             json!({"type": "agent.custom_tool_use", "id": "t1", "name": "local_echo", "input": {"text": "hi"}}),
         ),
         event(
-            json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60, "output_tokens": 40}}),
+            json!({"type": "session.usage", "id": "u0", "usage": {"input_tokens": 50, "list_cost": {"amount": "5"}}}),
+        ),
+        event(
+            json!({"type": "session.usage", "id": "u1", "usage": {"input_tokens": 60, "output_tokens": 40, "list_cost": {"amount": "12"}}}),
+        ),
+        event(json!({"type": "agent.tool_use", "id": "n1", "name": "read", "input": {}})),
+        event(
+            json!({"type": "agent.tool_result", "id": "n2", "tool_use_id": "n1", "is_error": true}),
+        ),
+        event(json!({"type": "agent.tool_use", "id": "n3", "name": "grep", "input": {}})),
+        event(json!({"type": "agent.tool_result", "id": "n4", "tool_use_id": "n3"})),
+        event(
+            json!({"type": "agent.tool_use", "id": "n5", "name": "web_fetch", "input": {}, "evaluated_permission": "deny"}),
+        ),
+        event(
+            json!({"type": "agent.custom_tool_use", "id": "n6", "name": "local_missing", "input": {}}),
         ),
         compacted("c1"),
         message("m1", "First try."),
@@ -1213,10 +1228,27 @@ fn reports_the_session_turns_tokens_tools_and_checks() {
     assert_eq!(agent["turn"], 2);
     assert_eq!(agent["max_turns"], 3);
     assert_eq!(agent["tokens"], 100);
-    assert_eq!(agent["tool_calls"], 1);
-    assert_eq!(agent["last_tool"], "local_echo");
+    assert_eq!(agent["tool_calls"], 5);
+    assert_eq!(agent["last_tool"], "local_missing");
     assert_eq!(agent["last_check"], "exit status: 1 / run 1");
     assert_eq!(agent["compactions"], 1);
+    let usage = &state["tasks"][0]["actions"][0]["usage"];
+    assert!(usage["model"].is_string(), "{usage}");
+    assert_eq!(usage["agent_runs"], 1);
+    assert_eq!(usage["tokens"], 100);
+    assert_eq!(usage["cost_cents"], 12);
+    // `read` failed, `web_fetch` was denied by the policy, and the result
+    // of `grep` is good.
+    assert_eq!(
+        usage["tools"],
+        json!({
+            "grep": {"calls": 1, "failed": 0, "denied": 0},
+            "local_echo": {"calls": 1, "failed": 0, "denied": 0},
+            "local_missing": {"calls": 1, "failed": 1, "denied": 0},
+            "read": {"calls": 1, "failed": 1, "denied": 0},
+            "web_fetch": {"calls": 1, "failed": 0, "denied": 1},
+        })
+    );
     let events = fs::read_to_string(progress.dir().unwrap().join(EVENTS_FILE)).unwrap();
     assert_eq!(events.matches("\"check_failed\"").count(), 1);
     assert_eq!(events.matches("\"compacted\"").count(), 1);
@@ -1392,4 +1424,39 @@ fn the_limits_of_the_loop_cap_the_round() {
     let api = MockApi::default();
     let round = run_round("round-fatal", &api, &["task=x", "foo=1"], in_loop());
     assert!(matches!(round.outcome, RoundOutcome::Fatal(_)), "{round:?}");
+}
+
+#[test]
+fn the_summary_names_the_model_of_an_existing_agent_and_of_the_judge() {
+    use atama::progress::SUMMARY_FILE;
+    use atama::{Progress, parse_job};
+
+    let dir = lock_path("summary-runs").parent().unwrap().join("models");
+    let job = parse_job("# Job\n## Ask\n- actions:\n  - mock\n").unwrap();
+    let progress = Progress::start(&dir, &job, "job.md", 20).unwrap();
+    progress.pass_started(0);
+    progress.task_started(0, 1);
+    let action = progress.action(0, 0);
+    action.start();
+
+    let api = MockApi::with_streams(vec![vec![message("m1", "done"), idle("i1", "end_turn")]]);
+    api.0.borrow_mut().agent = json!({"id": "agent_9", "tools": [], "model": {"id": "claude-9"}});
+    let mut judge = profile();
+    judge.name = "local".into();
+    judge.model = "judge-1".into();
+    let mut options = JUDGED.to_vec();
+    options.extend(["agent_id=agent_9", "environment_id=env_7"]);
+    let (tools, _) = echo();
+    let output = run_with("summary-models", &api, &options, "", |run| {
+        run.with_tools(tools)
+            .judge_profile(Some(judge))
+            .progress(action)
+    });
+    assert_eq!(output.unwrap(), "done");
+    progress.stopped(15);
+    let summary = fs::read_to_string(progress.dir().unwrap().join(SUMMARY_FILE)).unwrap();
+    let summary: Value = serde_json::from_str(&summary).unwrap();
+    assert_eq!(summary["models"][0]["model"], "claude-9");
+    assert_eq!(summary["judge_models"], json!(["judge-1"]));
+    let _ = fs::remove_dir_all(dir);
 }

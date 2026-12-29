@@ -48,6 +48,7 @@ use crate::budget_block::BudgetBlock;
 use crate::profile::ModelProfile;
 use crate::progress::ActionProgress;
 use crate::protect::Protect;
+use crate::sandbox::Sandbox;
 use crate::schema::{self, OutputSchema};
 use crate::tools::{Approver, Autonomy, DenyApprover, OnAsk, PromptApprover};
 
@@ -134,6 +135,10 @@ pub trait ChatClient {
     ) -> Result<Reply, String> {
         self.chat(messages, &[])
     }
+
+    /// Sets the end of the time limit of the run. A request that still waits
+    /// at this time ends with an error. The default does nothing.
+    fn set_deadline_time(&mut self, _deadline_time: Option<Instant>) {}
 }
 
 /// Runs one agent of a given type until it finishes its work.
@@ -162,6 +167,8 @@ pub struct AgentToolLoop<'a> {
     guard: ToolGuard,
     /// The paths that the tools must not write, if set.
     protect: Option<Arc<Protect>>,
+    /// The sandbox of the tools and of the success check, if set.
+    sandbox: Option<Arc<Sandbox>>,
     /// The most tool calls that the guard blocks before the run fails.
     max_violations: u32,
     /// When a tool call waits for approval, from `autonomy=`.
@@ -199,6 +206,8 @@ pub struct AgentToolLoop<'a> {
     /// headers and the errors of the loop name it (see
     /// [`AgentToolLoop::label`]).
     profile: Option<String>,
+    /// The model ID of the profile, for the summary of the run.
+    model: Option<String>,
     /// Gets the progress of the run, for `atama status`.
     progress: ActionProgress,
     /// The limits of a long loop on the run (see
@@ -209,6 +218,16 @@ pub struct AgentToolLoop<'a> {
     /// Whether the last run read its configuration. An error before it is
     /// fatal for a long loop.
     configured: bool,
+}
+
+/// What a run can return if it uses its time before its checks pass.
+#[derive(Default)]
+struct BestOutput {
+    /// The last reply without tool calls. With an output schema, the JSON of
+    /// the last one that matches it.
+    final_reply: Option<String>,
+    /// The last text next to a tool call, without an output schema.
+    text: Option<String>,
 }
 
 /// The conversation and the budget of one run, for [`AgentToolLoop::run_with`]
@@ -237,6 +256,7 @@ impl<'a> AgentToolLoop<'a> {
             guardrails: None,
             guard: ToolGuard::Prompt,
             protect: None,
+            sandbox: None,
             max_violations: DEFAULT_MAX_VIOLATIONS,
             autonomy: DEFAULT_AUTONOMY,
             on_ask: OnAsk::Prompt,
@@ -252,6 +272,7 @@ impl<'a> AgentToolLoop<'a> {
             judge_client: None,
             debug: None,
             profile: None,
+            model: None,
             progress: ActionProgress::disabled(),
             limits: RoundLimits::default(),
             used_tokens: 0,
@@ -453,6 +474,14 @@ impl<'a> AgentToolLoop<'a> {
         self
     }
 
+    /// Sets the sandbox of the tools and of the success check (see
+    /// [`crate::sandbox`]). [`AgentToolLoop::run_with`] gives it to each
+    /// tool, and tells the model its limits in the system prompt.
+    pub fn sandbox(mut self, sandbox: Option<Sandbox>) -> Self {
+        self.sandbox = sandbox.map(Arc::new);
+        self
+    }
+
     /// Sets the guardrails, rules in natural language that the loop puts
     /// into the system prompt.
     pub fn guardrails(mut self, guardrails: Option<String>) -> Self {
@@ -584,6 +613,7 @@ impl<'a> AgentToolLoop<'a> {
         };
         let config = AgentConfig::from_params(self.agent, &params, profile, env)?;
         self.profile = Some(config.profile.clone());
+        self.model = Some(config.model.clone());
         if let Some(options) = &config.autonomous {
             if let Some(name) = &options.budget_name
                 && self.budget_block.is_none()
@@ -600,6 +630,14 @@ impl<'a> AgentToolLoop<'a> {
             self.guardrails = options.guardrails.clone();
             self.guard = options.guard;
             self.max_violations = options.max_violations;
+            if options.sandbox {
+                let cwd = crate::protect::working_dir()?;
+                self.sandbox = Some(Arc::new(Sandbox::new(&cwd)?));
+                let has_bash = self.tools.iter().any(|tool| tool.name() == "bash");
+                if has_bash || self.success_check.is_some() {
+                    Sandbox::check_system()?;
+                }
+            }
             if !options.protect.is_empty() {
                 let cwd = crate::protect::working_dir()?;
                 self.protect = Some(Arc::new(Protect::new(&options.protect, &cwd)?));
@@ -621,6 +659,10 @@ impl<'a> AgentToolLoop<'a> {
                 openai::OpenAiClient::new(&judge.base_url, &judge.model, api_key)
                     .with_thinking(judge.thinking),
             ));
+            let model = judge.model.clone();
+            self.progress.usage(|usage| {
+                usage.judge_models.insert(model);
+            });
         }
         self.autonomy = config.approval.autonomy;
         self.on_ask = config.approval.on_ask;
@@ -693,8 +735,10 @@ impl<'a> AgentToolLoop<'a> {
     /// after `max_steps` replies or `max_iterations` iterations. With a
     /// token budget, it also fails if a reply has no token count, or the run
     /// used the budget before the final reply. It fails if the summary
-    /// request fails. With a time limit, it fails
-    /// if the run used the time before a request or a tool call. With
+    /// request fails. With a time limit, it stops
+    /// if the run used the time before a request or a tool call. An
+    /// `autonomous` agent gets a message before that, and does not fail then
+    /// (see [`RunBudget::time_warning`] and `stop`). With
     /// [`ToolGuard::Judge`], it fails if the guard blocks `max_violations`
     /// calls.
     ///
@@ -726,6 +770,11 @@ impl<'a> AgentToolLoop<'a> {
             self.summarize_failed_run(client, &mut state);
         }
         self.used_tokens = state.budget.tokens();
+        if self.used_tokens > 0 {
+            // The last judge or summary request came after the last step.
+            let tokens = self.used_tokens;
+            self.progress.agent(|agent| agent.tokens = tokens);
+        }
         result
     }
 
@@ -791,6 +840,9 @@ impl<'a> AgentToolLoop<'a> {
                 "{system}\n\nGuardrails. You must obey these rules in all your work:\n{guardrails}"
             );
         }
+        if let Some(sandbox) = &self.sandbox {
+            system = format!("{system}\n\n{}", sandbox.instruction());
+        }
         if let Some(protect) = &self.protect {
             system = format!("{system}\n\n{}", protect.instruction());
         }
@@ -803,6 +855,7 @@ impl<'a> AgentToolLoop<'a> {
             messages, budget, ..
         } = state;
         let deadline_time = budget.deadline_time();
+        self.progress.agent_run_started(self.model.as_deref());
         self.progress.agent(|agent| {
             agent.agent = self.agent.to_string();
             agent.profile = self.profile.clone();
@@ -819,6 +872,7 @@ impl<'a> AgentToolLoop<'a> {
         for tool in &mut self.tools {
             tool.set_deadline_time(deadline_time);
             tool.set_protect(self.protect.clone());
+            tool.set_sandbox(self.sandbox.clone());
         }
         let mut checks: Vec<Box<dyn FinalLoopCheck>> = Vec::new();
         if let Some(schema) = &self.output_schema {
@@ -826,7 +880,9 @@ impl<'a> AgentToolLoop<'a> {
         }
         if let Some(command) = &self.success_check {
             checks.push(Box::new(
-                CommandCheck::new(command.clone()).with_deadline_time(deadline_time),
+                CommandCheck::new(command.clone())
+                    .with_deadline_time(deadline_time)
+                    .with_sandbox(self.sandbox.clone()),
             ));
         }
         if let Some(criteria) = &self.success {
@@ -840,6 +896,10 @@ impl<'a> AgentToolLoop<'a> {
         // The index of the check that failed last, and its error.
         let mut last_failure: Option<(usize, String)> = None;
         let mut judge_client = self.judge_client.take();
+        client.set_deadline_time(deadline_time);
+        if let Some(judge_client) = &mut judge_client {
+            judge_client.set_deadline_time(deadline_time);
+        }
 
         // Number of messages that earlier requests already sent.
         let mut sent = 0;
@@ -847,6 +907,13 @@ impl<'a> AgentToolLoop<'a> {
         // if the server sent them (see `context::estimate_next`).
         let mut last_prompt: Option<(u64, usize)> = None;
         let mut compactions = 0;
+        // Whether the conversation has the time warning, and whether the run
+        // ever sent it. A compaction removes it from the conversation.
+        let mut has_warning = false;
+        let mut warned = false;
+        // The output of a run that uses its time: the last final reply, or
+        // before the first one, the last text of the model.
+        let mut best = BestOutput::default();
         loop {
             if crate::signals::stopping() {
                 return Err(format!("`{}` stopped by a signal", self.label()));
@@ -854,7 +921,10 @@ impl<'a> AgentToolLoop<'a> {
             let now = (self.clock)();
             let step = match budget.check_time(now).and_then(|()| budget.start_step()) {
                 Ok(step) => step,
-                Err(reason) => return Err(self.stop_error(&reason, &checks, last_failure)),
+                Err(reason) => {
+                    let error = self.stop_error(&reason, &checks, last_failure);
+                    return self.stop(&reason, error, best, warned);
+                }
             };
             let at = self.position(budget, step);
             if let Some(limit) = self.context.limit() {
@@ -885,11 +955,24 @@ impl<'a> AgentToolLoop<'a> {
                             OnContextFull::Compact
                                 if compactions < self.context.max_compactions =>
                             {
-                                *messages = self.compact(client, &prompt, messages, budget, &at)?;
+                                match self.compact(client, &prompt, messages, budget, &at) {
+                                    Ok(compacted) => *messages = compacted,
+                                    Err(error) => {
+                                        return self.request_failed(
+                                            error,
+                                            budget,
+                                            &checks,
+                                            last_failure,
+                                            best,
+                                            warned,
+                                        );
+                                    }
+                                }
                                 // The summary is the only new message of the request.
                                 sent = 2;
                                 last_prompt = None;
                                 compactions += 1;
+                                has_warning = false;
                                 let tokens = context::estimate_tokens(messages);
                                 self.progress.agent_event(
                                     "compacted",
@@ -915,7 +998,20 @@ impl<'a> AgentToolLoop<'a> {
                                 return Err(self.stop_error(&reason, &checks, last_failure));
                             }
                             OnContextFull::Handoff => {
-                                let summary = self.summarize(client, &prompt, messages, budget)?;
+                                let summary =
+                                    match self.summarize(client, &prompt, messages, budget) {
+                                        Ok(summary) => summary,
+                                        Err(error) => {
+                                            return self.request_failed(
+                                                error,
+                                                budget,
+                                                &checks,
+                                                last_failure,
+                                                best,
+                                                warned,
+                                            );
+                                        }
+                                    };
                                 self.progress.agent_event(
                                     "handoff",
                                     serde_json::json!({"context_tokens": used, "limit": limit}),
@@ -943,6 +1039,32 @@ impl<'a> AgentToolLoop<'a> {
                         }
                     }
                 }
+            }
+            if self.agent == AgentType::Autonomous
+                && !has_warning
+                && let Some((left, max)) = budget.time_warning(now)
+            {
+                let text = time_warning_text(left, max);
+                self.write_debug(format!(
+                    "=== {} {at}: time warning, {}s left ===",
+                    self.label(),
+                    left.as_secs()
+                ));
+                // Some servers reject two user messages in a row. The last
+                // user message was not sent yet.
+                match messages.last_mut() {
+                    Some(Message::User(last)) => *last = format!("{last}\n\n{text}"),
+                    _ => messages.push(Message::User(text)),
+                }
+                if !warned {
+                    self.progress.agent_event(
+                        "time_warning",
+                        serde_json::json!({"left_s": left.as_secs()}),
+                        |_| {},
+                    );
+                }
+                has_warning = true;
+                warned = true;
             }
             if self.progress.is_enabled() {
                 let context_tokens = context::estimate_next(messages, last_prompt);
@@ -973,7 +1095,12 @@ impl<'a> AgentToolLoop<'a> {
                 ));
             }
             sent = messages.len();
-            let mut reply = client.chat(messages, &self.tools)?;
+            let mut reply = match client.chat(messages, &self.tools) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    return self.request_failed(error, budget, &checks, last_failure, best, warned);
+                }
+            };
             last_prompt = reply.prompt_tokens.map(|tokens| (tokens, messages.len()));
             if reply.tool_calls.is_empty()
                 && !self.tool_names().is_empty()
@@ -1031,6 +1158,10 @@ impl<'a> AgentToolLoop<'a> {
                     Ok(output) => return Ok(output),
                     Err(rejection) => rejection,
                 };
+                best.final_reply = match &self.output_schema {
+                    Some(schema) => schema.check_reply(&text).ok().or(best.final_reply),
+                    None => Some(text),
+                };
                 self.write_debug(format!(
                     "=== {} {at}: {} ===\n{error}",
                     self.label(),
@@ -1043,6 +1174,12 @@ impl<'a> AgentToolLoop<'a> {
                     serde_json::json!({"check": check, "error": error}),
                     |agent| agent.set_last_check(&error),
                 );
+                // The end of the time can stop a check or its judge. This is
+                // not the end of the iterations.
+                if let Err(reason) = budget.check_time((self.clock)()) {
+                    let error = self.stop_error(&reason, &checks, Some((index, error)));
+                    return self.stop(&reason, error, best, warned);
+                }
                 if checks[index].ends_iteration() {
                     match budget.next_iteration() {
                         Ok(iteration) => {
@@ -1054,7 +1191,8 @@ impl<'a> AgentToolLoop<'a> {
                                 .agent(|agent| agent.iteration = Some(iteration));
                         }
                         Err(reason) => {
-                            return Err(self.stop_error(&reason, &checks, Some((index, error))));
+                            let error = self.stop_error(&reason, &checks, Some((index, error)));
+                            return self.stop(&reason, error, best, warned);
                         }
                     }
                 }
@@ -1062,6 +1200,14 @@ impl<'a> AgentToolLoop<'a> {
                 messages.push(Message::User(message));
                 last_failure = Some((index, error));
                 continue;
+            }
+            if self.output_schema.is_none()
+                && let Some(text) = reply
+                    .content
+                    .as_ref()
+                    .filter(|text| !text.trim().is_empty())
+            {
+                best.text = Some(text.clone());
             }
             let calls = reply.tool_calls.clone();
             messages.push(Message::Assistant(reply));
@@ -1071,12 +1217,10 @@ impl<'a> AgentToolLoop<'a> {
                     return Err(format!("`{}` stopped by a signal", self.label()));
                 }
                 if let Err(reason) = budget.check_time((self.clock)()) {
-                    return Err(self.stop_error(&reason, &checks, last_failure));
+                    let error = self.stop_error(&reason, &checks, last_failure);
+                    return self.stop(&reason, error, best, warned);
                 }
-                self.progress.agent(|agent| {
-                    agent.tool_calls += 1;
-                    agent.last_tool = Some(call.name.clone());
-                });
+                self.progress.tool_called(&call.name);
                 if let Some(guardrails) = &guarded {
                     let mut judge = Judge::new(match judge_client.as_deref_mut() {
                         Some(judge_client) => judge_client,
@@ -1088,7 +1232,16 @@ impl<'a> AgentToolLoop<'a> {
                             .add_tokens(tokens)
                             .map_err(|reason| reason.message(&self.label()))?;
                     }
+                    // A guard that has no time to answer blocks the call, but
+                    // the call is not a violation.
+                    if blocked.is_some()
+                        && let Err(reason) = budget.check_time((self.clock)())
+                    {
+                        let error = self.stop_error(&reason, &checks, last_failure);
+                        return self.stop(&reason, error, best, warned);
+                    }
                     if let Some(reason) = blocked {
+                        self.progress.tool_denied(&call.name);
                         self.write_debug(format!(
                             "=== {} {at}: tool call {} of {count}: {} (id {}) blocked by the \
                              guard ===\narguments:\n{}\nreason: {reason}",
@@ -1132,6 +1285,7 @@ impl<'a> AgentToolLoop<'a> {
                     None
                 };
                 if let Some(reason) = denied {
+                    self.progress.tool_denied(&call.name);
                     self.write_debug(format!(
                         "=== {} {at}: tool call {} of {count}: {} (id {}) denied ===\narguments:\n{}\nreason: {reason}",
                         self.label(),
@@ -1147,6 +1301,9 @@ impl<'a> AgentToolLoop<'a> {
                     continue;
                 }
                 let result = self.call_tool(&call);
+                if result.is_err() {
+                    self.progress.tool_failed(&call.name);
+                }
                 if self.debug.is_some() {
                     let outcome = match &result {
                         Ok(content) => format!("ok, {} characters", content.chars().count()),
@@ -1168,6 +1325,56 @@ impl<'a> AgentToolLoop<'a> {
                 });
             }
         }
+    }
+
+    /// The end of a run whose model request failed with `error`. If the time
+    /// of the run is used, the request stopped at the deadline (see
+    /// [`ChatClient::set_deadline_time`]), and the run ends as in
+    /// [`AgentToolLoop::stop`]. Else the run fails with `error`.
+    fn request_failed(
+        &mut self,
+        error: String,
+        budget: &RunBudget,
+        checks: &[Box<dyn FinalLoopCheck>],
+        last_failure: Option<(usize, String)>,
+        best: BestOutput,
+        warned: bool,
+    ) -> Result<String, String> {
+        let Err(reason) = budget.check_time((self.clock)()) else {
+            return Err(error);
+        };
+        let stopped = self.stop_error(&reason, checks, last_failure);
+        self.stop(&reason, format!("{stopped}: {error}"), best, warned)
+    }
+
+    /// The end of a run that stops for `reason` with `error`.
+    ///
+    /// If an `autonomous` agent used its time, the run ends with `TIME_UP`:
+    /// it marks the action (see [`ActionProgress::mark_time_up`]) and
+    /// returns `best`, so the job goes on as after a success. The same is
+    /// true if the agent used its last iteration after the time warning,
+    /// because the warning asked it to finish. In a long loop, the run
+    /// fails, and the loop decides what comes next.
+    fn stop(
+        &mut self,
+        reason: &StopReason,
+        error: String,
+        best: BestOutput,
+        warned: bool,
+    ) -> Result<String, String> {
+        let time_up = match reason {
+            StopReason::Time { .. } => true,
+            StopReason::Iterations { .. } => warned,
+            _ => false,
+        };
+        if !time_up || self.agent != AgentType::Autonomous || self.limits.in_loop {
+            return Err(error);
+        }
+        self.write_debug(format!("=== {} time up ===\n{error}", self.label()));
+        self.progress
+            .agent_event("time_up", serde_json::json!({"reason": error}), |_| {});
+        self.progress.mark_time_up();
+        Ok(best.final_reply.or(best.text).unwrap_or_default())
     }
 
     /// The error of a run that stops for `reason`. If the run used all its
@@ -1327,6 +1534,23 @@ fn pretty_json(text: &str) -> String {
         Ok(json) => serde_json::to_string_pretty(&json).expect("JSON values always serialize"),
         Err(_) => text.to_string(),
     }
+}
+
+/// The message that tells an `autonomous` agent to save its results, because
+/// only `left` is left of its time limit `max`.
+fn time_warning_text(left: Duration, max: Duration) -> String {
+    let left = match left.as_secs() {
+        seconds @ 0..120 => format!("{seconds} seconds"),
+        seconds => format!("{} minutes", seconds.div_ceil(60)),
+    };
+    format!(
+        "Time warning: about {left} are left of your time limit of {}. Save the best results \
+         that you have so far now, in the files that the task names. After that, continue only \
+         with work that you can finish in the time that is left. Before the time ends, reply \
+         without tool calls, with your best result and a list of what is not done. At the end \
+         of the time the run stops, and the next task gets the results that you saved.",
+        format_duration(max)
+    )
 }
 
 /// The task, followed by the input, or `None` if both are empty.

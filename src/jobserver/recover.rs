@@ -48,32 +48,45 @@ impl Processes for SystemProcesses {
     }
 }
 
-/// Sends `SIGTERM` to the process group of a job, so that tests can give
+/// Sends a signal to the process group of a job, so that tests can give
 /// a fake one. The PID of `atama run` is also the ID of its process group
 /// (section 2.2 of the plan, decision 4).
 pub trait Signaler {
     /// Sends `SIGTERM` to the process group `pid`.
     fn terminate_group(&self, pid: u32) -> io::Result<()>;
+
+    /// Sends `SIGKILL` to the process group `pid`, which no process can
+    /// ignore.
+    fn kill_group(&self, pid: u32) -> io::Result<()>;
 }
 
-/// The signals of the system: `kill(-pid, SIGTERM)`.
+/// The signals of the system: `kill(-pid, <signal>)`.
 pub struct SystemSignaler;
 
 impl Signaler for SystemSignaler {
     fn terminate_group(&self, pid: u32) -> io::Result<()> {
-        let group = i32::try_from(pid).map_err(io::Error::other)?;
-        // `kill(-1)` reaches each process of the user, and `kill(0)` the
-        // group of the caller. No job has such a PID.
-        if group <= 1 {
-            return Err(io::Error::other(format!(
-                "{pid} is not the process group of a job"
-            )));
-        }
-        // SAFETY: `kill` only sends a signal.
-        match unsafe { libc::kill(-group, libc::SIGTERM) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
+        signal_group(pid, libc::SIGTERM)
+    }
+
+    fn kill_group(&self, pid: u32) -> io::Result<()> {
+        signal_group(pid, libc::SIGKILL)
+    }
+}
+
+/// Sends `signal` to the process group `pid`.
+fn signal_group(pid: u32, signal: libc::c_int) -> io::Result<()> {
+    let group = i32::try_from(pid).map_err(io::Error::other)?;
+    // `kill(-1)` reaches each process of the user, and `kill(0)` the group
+    // of the caller. No job has such a PID.
+    if group <= 1 {
+        return Err(io::Error::other(format!(
+            "{pid} is not the process group of a job"
+        )));
+    }
+    // SAFETY: `kill` only sends a signal.
+    match unsafe { libc::kill(-group, signal) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
     }
 }
 

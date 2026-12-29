@@ -135,27 +135,61 @@ stops the job before it starts.
 ## `download`
 
 ```text
-download <url> [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]
+download [url] [mime=<type>] [output_dir=<dir>] [auth=bearer:<token>]
+         [overwrite=true] [public_only=true] [allow_mime=<types>]
+         [max_mb=<n>] [timeout=<duration>] [sandbox=workdir]
 ```
 
 Sends a `GET` request and saves the response body to a file. The output is
-the path of the file. The action ignores its input.
+the path of the file.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
-| `<url>` | Yes | The URL of the file. |
+| `[url]` | No | The URL of the file. The default is the input, which must be one line. |
 | `mime=<type>` | No | Sends the header `Accept: <type>`, as in `mime=application/pdf`. |
 | `output_dir=<dir>` | No | The directory of the file. The default is `atama/` in the temporary directory of the system. Atama makes the directory if it does not exist. |
-| `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. |
+| `auth=bearer:<token>` | No | Sends the header `Authorization: Bearer <token>`. The log shows the token as `***`. It needs a URL in the job file. |
+| `overwrite=true` | No | Replaces an existing file with the same name. |
+| `public_only=true` | No | Allows only `https` on port 443, and only public IP addresses. |
+| `allow_mime=<types>` | No | Saves only these types, as in `allow_mime=application/pdf,text/csv`. |
+| `max_mb=<n>` | No | Stops at this size. One MB is 1,000,000 bytes. |
+| `timeout=<duration>` | No | The most time for the file, as in `60s`. |
+| `sandbox=workdir` | No | Saves only in the working directory, but not in `.atama/`. It needs `output_dir=`. |
 
 The name of the file is the last part of the URL path, without the query, or
-`download` if the path has no name. The action replaces an existing file with
-the same name. It fails if the server responds with a status that is not 2xx.
+`download` if the path has no name. The action does not replace a file. If the
+name exists, the new file gets a number: `report.pdf`, `report-2.pdf`,
+`report-3.pdf`. The output has the name that the file got.
+
+The action fails if the server responds with a status that is not 2xx, or if
+an option refuses the file. A failed download leaves no file. With
+`overwrite=true`, the old file then stays.
 
 ```markdown
 - actions:
   - download https://example.com/report.pdf output_dir=./output mime=application/pdf
 ```
+
+### Downloads from a list
+
+If a model or a person wrote the addresses, use the options that limit the
+download:
+
+```markdown
+- actions:
+  - read_file ./downloads.txt sandbox=workdir
+  - foreach max_items=20 on_error=continue download output_dir=./files public_only=true allow_mime=application/pdf,text/csv max_mb=25 timeout=60s sandbox=workdir
+  - write_file ./downloads.jsonl sandbox=workdir
+```
+
+- `public_only=true` examines the IP address when Atama connects, for the first address and for each redirect. It does not use the proxy variables of the environment, because a proxy hides the address of the server.
+- `allow_mime=` compares the header `Content-Type`. If the header is missing or its type is not in the list, Atama saves nothing. If the name of the file does not have an extension of its type, Atama adds one, so `2401.12345` becomes `2401.12345.pdf`.
+- `allow_mime=` knows the types of PDF, Word, Excel and PowerPoint files, `text/csv`, `text/plain`, `text/html`, `text/markdown`, `text/xml`, `application/json`, `application/xml`, `application/zip`, `application/gzip`, and GIF, JPEG, PNG, SVG and WebP images. An error in the job file shows the full list.
+
+Atama does not examine the content of the file, so a server can send a wrong
+type. The action also does not log in and does not run the scripts of a page.
+A server that sends `application/octet-stream` for a PDF file does not pass
+`allow_mime=`.
 
 ## `websearch`
 
@@ -182,7 +216,8 @@ export TAVILY_API_KEY=<your key>
 ```
 
 Atama reads the key only from `TAVILY_API_KEY`, and it never writes the key
-in the log. Each search uses Tavily API credits.
+in the log. Each search uses Tavily API credits. If the response is not
+complete after 30 seconds, the action fails.
 
 A missing topic, an unknown option or a bad value stops the job before it
 starts. With `--debug`, the action writes its options and the response to
@@ -217,7 +252,8 @@ query.
 | `base_url=<url>` | No | The server. The default is `https://api.tavily.com`. |
 
 If you do not set an option, Tavily uses its default. The action needs
-`TAVILY_API_KEY`, as [`websearch`](#websearch) does.
+`TAVILY_API_KEY`, and it has the same time limit of 30 seconds, as
+[`websearch`](#websearch) does.
 
 The action reads its options when it runs, not when the job starts. It
 fails if an option has no value or is set twice, if `max_results` is not a
@@ -465,7 +501,8 @@ run.
 
 To find changed files in a git repository, Atama compares `git status`,
 `git diff` and the untracked files. Else it compares the size and the time of
-change of the files, at most 10,000. It ignores `.git`, `.atama` and `target`.
+change of the files, at most 10,000. It ignores `.git`, `.atama`, `.sandbox`
+and `target`. With [`sandbox=workdir`](#sandbox), it never uses git.
 
 After a stall, the handoff tells the model to try a different approach.
 
@@ -552,7 +589,8 @@ is 4 steps in iteration 1. `max_steps=` limits the steps of the whole run.
 The run stops at the first of these events:
 
 - The success checks pass. The action succeeds, and the output is the last reply.
-- The run used all its iterations, steps, tokens or time. The action fails, and the error has the last error of the success checks.
+- The run used its time. The action ends with the status `time_up` (see [Time limit](#time-limit)).
+- The run used all its iterations, steps or tokens. The action fails, and the error has the last error of the success checks.
 - The guard blocked `max_violations` tool calls. The action fails.
 
 The agent has the tools `bash`, `read_file`, `write_file` and `list_files`,
@@ -564,11 +602,12 @@ limit is no longer offered. The agent takes these options:
 | `success_check="<command>"` | One of the two | A bash command. Exit status 0 means that the task is done. The agent gets the exit status and the last 5,000 characters of stdout and stderr of a failed check. |
 | `success="<criteria>"` | One of the two | Success criteria in natural language, which the judge examines. The agent gets the reason of a failed check. |
 | `max_iterations=<n>` | No | The most iterations, a number above 0. The default is 5. |
-| `max_time=<duration>` | No | The most wall clock time of the action, as in `90s`, `20m` or `1h`. The default is `30m`. At the limit, a running `bash` call or success check stops, with all its child processes. |
+| `max_time=<duration>` | No | The most wall clock time of the action, as in `90s`, `20m` or `1h`. The default is `30m`. At the limit, a running `bash` call or success check stops, with all its child processes. See [Time limit](#time-limit). |
 | `guardrails="<text>"` | No | Rules that the agent must obey, in natural language. Atama puts them into the system prompt. |
 | `toolGuard=<prompt\|judge>` | No | `prompt`, the default, only puts the guardrails into the system prompt. `judge` needs `guardrails=`, and also sends each tool call to the judge before it runs. A call that breaks a guardrail does not run, and the agent gets the reason. |
 | `max_violations=<n>` | No | The most tool calls that the guard blocks before the action fails. The default is 3. |
 | `protect="<patterns>"` | No | Globs of the paths that the tools cannot write, separated by commas, as in `protect="src/**,Cargo.toml"`. See [Protected paths](#protected-paths). |
+| `sandbox=workdir` | No | The tools and the success check can use only files in the working directory, and commands have no network. See [Sandbox](#sandbox). |
 | `judge_model=<profile>` | No | The name of a model profile in the `config` block for the judge and the guard. Without it, they use the model of the agent. It needs `success=`, `toolGuard=judge` or `on_ask=judge`. |
 | `autonomy=<no_ask\|ask_if_risky\|always_ask>` | No | Which tool calls wait for approval, by default `no_ask`. It cannot be with `toolGuard=judge`. See [Approval of the tool calls](#approval-of-the-tool-calls). |
 | `on_ask=<prompt\|deny\|judge>` | No | Who answers a call that waits. `judge` uses the guard of `toolGuard=judge` with `guardrails=`, but a denied call is not a violation. |
@@ -579,14 +618,16 @@ The tokens of the judge and the guard count in the token budget, and with
 `toolGuard=judge` each tool call costs one more request.
 
 A model reads the guardrails, so they cannot promise that a rule holds. For a
-rule about files, use `protect=`, which Atama enforces without a model.
+rule about files, use `protect=` or `sandbox=workdir`, which Atama enforces
+without a model.
 
 With `--debug`, the headers show the iteration and the used time, as in
 `iteration 2 step 3` and `41s of 30m`.
 
 Without `autonomy=`, the model can run any command with your permissions.
 Use it only in a directory and with a model that you trust. `protect=`
-limits only writes to the paths that you name.
+limits only writes to the paths that you name. `sandbox=workdir` keeps the
+agent in the working directory.
 
 ```markdown
 - actions:
@@ -604,16 +645,47 @@ limits only writes to the paths that you name.
     - toolGuard=judge
 ```
 
+#### Time limit
+
+When 10 minutes of `max_time=` are left, the model gets a message to save its
+best results in the files that the task names, and then to finish. If
+`max_time=` is below 20 minutes, the message comes when half of the time is
+left. The message goes with the next request, so a long tool call or a long
+reply of the model can delay it.
+
+At the end of the time, Atama also stops the work that still runs. It kills a
+`bash` command, ends a `web_search`, and closes the connection of a model
+request, so that the server can stop the model. The text of a reply that is not complete is lost.
+
+If the success checks pass before the end of the time, the action succeeds as
+usual. At the end of the time, the action and its task get the status
+`time_up` in place of `succeeded` or `failed`:
+
+- The job goes on as after a success. The next actions of the task run, `if_succeed` runs, and `begin_if: task(<id>) succeed` is true. `if_fail` and its retries do not run.
+- The output is the last reply without tool calls, also if its checks failed. Before the first such reply, it is the last text of the model, or empty.
+- With `output_schema=`, the output is the last reply that matches the schema, or empty.
+- The files that the agent wrote stay.
+
+The action also ends with `time_up` if the agent used its last iteration after
+the message. If an action of the task fails, the task fails.
+
+The success checks did not pass, so the next task can get incomplete results.
+If the next task needs complete results, examine them there first.
+
+In a [long loop](#long-loops), the model gets the message too, but a round that
+used its time fails, and the loop starts the next round. A loop that used the
+`max_time:` of its block fails.
+
 #### Steps of a run
 
 A run of an `autonomous` agent has these steps. The names in code font are
 the types and functions in `src/agent_loop_openai_compat/`.
 
 1. The loop starts with the system prompt and the task. It makes the list of `FinalLoopCheck`s from the options: `SchemaCheck`, `CommandCheck`, then `SuccessJudge`.
-2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
+2. Before each step, `RunBudget` makes sure that the run still has steps, tokens and time. If little time is left, the model gets the message of [Time limit](#time-limit). With a context limit, the loop compacts, hands off or stops (see [Context limit](#context-limit)).
 3. The loop sends the conversation to the model. The model replies with tool calls or with a final text.
 4. With `toolGuard=judge`, `judge::review` asks the `Judge` about each tool call. If the `Verdict` has `pass: false`, the call does not run, and it counts as a violation. With `autonomy=`, a call that waits goes to the answer of `on_ask=` instead, and a denied call does not run but is not a violation.
-5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. The result goes into the conversation, and the loop goes back to step 2.
+5. If the guard allows the call, the tool runs. With `protect=`, a write to a protected path fails. With `sandbox=workdir`, a use of a file outside the working directory fails. The result goes into the conversation, and the loop goes back to step 2.
 6. A reply without tool calls goes through the `FinalLoopCheck`s in order. `SchemaCheck` and `CommandCheck` decide without a model.
 7. `SuccessJudge` asks the `Judge` with the criteria, the evidence and the reply. The `Verdict` becomes `Done` if `pass` is true, else `Retry` with its `reason`.
 8. If all checks give `Done`, the run ends. The output of the last check is the output of the action.
@@ -649,9 +721,9 @@ With `bash`, `protect=` needs macOS. On another system, the action fails
 before the first request, unless you remove `bash` from `tools:` of the
 budget block.
 
-The success check runs without the sandbox. The sandbox does not stop a
+The success check runs without the rules of `protect=`. They do not stop a
 program that already runs, such as a daemon or `osascript`, if a command asks
-it to write a file.
+it to write a file. To stop this too, add [`sandbox=workdir`](#sandbox).
 
 ```markdown
 - actions:
@@ -662,11 +734,59 @@ it to write a file.
     - protect=tests/**,Cargo.toml,.env
 ```
 
+#### Sandbox
+
+`sandbox=workdir` keeps an `autonomous` agent in the working directory. Use it
+for a job whose task or input comes from another person or from the web.
+Without it, the agent has all rights of the user who runs Atama.
+
+| Tool | With `sandbox=workdir` |
+| --- | --- |
+| `read_file`, `list_files` | Only files in the working directory. |
+| `write_file` | Only files in the working directory, but not in `.atama/`. |
+| `bash`, and the command of `success_check=` | The limits of [`bash-sandbox`](#bash-sandbox): no network, only files in the working directory, and no `sudo`. The commands also cannot write in `.atama/`. |
+| `web_search` | No change, because Atama itself sends the search. |
+
+More rules:
+
+- Atama uses the real path of a file, so a symbolic link or a `..` does not get past the sandbox.
+- A command sees only the environment variables `PATH`, `LANG`, `HOME` and `TMPDIR`, so it does not see an API key. `HOME` is `.sandbox/` in the working directory, and `TMPDIR` is `.sandbox/tmp/`.
+- `protect=` works together with the sandbox, for the tools of the agent. The success check can still write a protected path.
+- With `loop=`, the `success_check:` of the loop block runs in the sandbox too. The loop then finds changed files without git, because an agent can write a git configuration that starts a program.
+- The other actions of the job run without the sandbox. Do not run a file there that the agent wrote. `read_file`, `write_file` and `download` have their own option `sandbox=workdir`.
+
+A call that the sandbox refuses fails, and counts as a failed call of the tool
+(`max_failures=`, 10 by default). The agent continues, and the tool still works
+for other calls. The model knows the limits from the system prompt, and each
+failed command also gets a line about the sandbox:
+
+```text
+error: `cat /Users/me/.zshrc` failed with exit status: 1: cat: /Users/me/.zshrc: Operation not permitted
+This command ran in a sandbox: files only in the working directory, and no network. If this caused the error, do not try the same access again. Use a file in the working directory, or a different tool. `bash` still works for other commands.
+```
+
+Limits of the sandbox:
+
+- Commands need macOS. On another system, the action fails before the first request if the agent has `bash` or a `success_check=`.
+- A program in the home directory does not run, for example `cargo` in `~/.cargo/bin` or a shim of `pyenv`. A success check can use the programs of the system and of Homebrew.
+- A background process of `bash` can replace a file with a link between the check of a file tool and its use of the file. If this is a risk for your job, remove `bash` from `tools:` of the budget block.
+- The working directory cannot be `/`. If it is your home directory, the agent can use all files in it.
+
+```markdown
+- actions:
+  - agent:autonomous
+    - model=local-qwen
+    - task=Read brief.md and write the answer to report.md.
+    - success_check=test -s report.md
+    - sandbox=workdir
+    - protect=brief.md
+```
+
 #### Budget blocks
 
 A ```` ```budget:<name> ```` block before the `# <name>` heading holds the
 limits and tools that many `autonomous` actions share. An action selects it
-with `budget=<name>`. `task`, `protect` and `guardrails` belong to the
+with `budget=<name>`. `task`, `protect`, `sandbox` and `guardrails` belong to the
 action only, and a block with them stops the job.
 
 ````markdown
@@ -708,8 +828,31 @@ of the action replaces the same option of the block. The action still needs
 `model=`.
 
 `tools:` selects from `bash`, `read_file`, `write_file`, `list_files` and
-`web_search`, each with optional `max_calls=<n>` (default 50) and
-`max_failures=<n>` (default 10). Without `tools:`, the agent gets the default
+`web_search`, each with optional limits:
+
+| Limit | Default | Counts |
+| --- | --- | --- |
+| `max_calls=<n>` | 50 | The calls of one run of an agent. |
+| `max_failures=<n>` | 10 | The failed calls of one run of an agent. |
+| `max_total_calls=<n>` | No limit | The calls of all actions that use the block, in one run of the job. |
+
+At a limit, the model no longer sees the tool, and the agent goes on with its
+other tools.
+
+Use `max_total_calls=` for a tool that costs money, such as `web_search`:
+
+```text
+tools:
+  - web_search max_calls=10 max_total_calls=40
+```
+
+- Tasks, parallel actions, rounds of a [long loop](#long-loops), retries and items of a `foreach` share the count.
+- A failed call counts. A call that the guard or the approval stops does not count.
+- The first actions can use all calls. If later tasks need the tool too, set `max_calls=` so that enough calls are left.
+- A new run of the job starts at 0, also if the job server runs the job again after a failure or a restart.
+- The limit does not count the calls of a `websearch` action.
+
+Without `tools:`, the agent gets the default
 tools, without `web_search`, because each search uses Tavily credits. See
 [TOOLS.md](TOOLS.md#local-tools).
 
@@ -943,7 +1086,7 @@ this machine, the agent must write it again with a local tool.
 ## `read_file`
 
 ```text
-read_file [path]
+read_file [path] [sandbox=workdir]
 ```
 
 Reads a text file. The output is the content of the file, with every line
@@ -952,6 +1095,7 @@ unchanged.
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `[path]` | No | The path of the file. Put a path with spaces in quotes, as in `read_file "my notes.txt"`. The default is the input. |
+| `sandbox=workdir` | No | Reads only a file in the working directory. Use it for a file that an agent made, because an agent can put a link to another file there. |
 
 Without a path, the trimmed input is the path, and it must be one line. To
 read one file for each line, use `foreach read_file`. The action fails if
@@ -1007,7 +1151,7 @@ pattern also starts with `.`. For example, `*` does not match `.env`, but
 ## `write_file`
 
 ```text
-write_file <path>
+write_file <path> [sandbox=workdir]
 ```
 
 Writes its input to a file, unchanged, and passes the input on as its
@@ -1016,6 +1160,7 @@ output, as `tee` does.
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `<path>` | Yes | The path of the file. Put a path with spaces in quotes. |
+| `sandbox=workdir` | No | Writes only in the working directory, but not in `.atama/`. Use it if an agent worked in the directory before. |
 
 The action makes the missing parent directories, and it replaces an
 existing file. The `write_file(...)` hook is a different thing, because it
@@ -1030,7 +1175,7 @@ runs after a task.
 ## `foreach`
 
 ```text
-foreach <action>
+foreach [max_items=<n>] [on_error=<stop|continue>] <action>
 ```
 
 Runs an action once for each line of its input, with that line as the
@@ -1039,10 +1184,23 @@ with a newline.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
+| `max_items=<n>` | No | Runs only the first `n` lines. |
+| `on_error=continue` | No | A failed run does not stop the others. The output changes to JSON lines. The default is `stop`. |
 | `<action>` | Yes | Any action line except another `foreach`. |
 
-Atama skips blank lines. If one run fails, `foreach` stops, and the error
-names the item, as in "`foreach` failed at item 2 (`banana`): ...".
+The options come before the action. Atama skips blank lines. If one run fails,
+`foreach` stops, and the error names the item, as in "`foreach` failed at item
+2 (`banana`): ...".
+
+With `on_error=continue`, `foreach` always succeeds. The output has one line
+of JSON for each item, with its output or its error. An item after
+`max_items=` has an error too:
+
+```json
+{"item":"https://example.com/a.pdf","output":"./files/a.pdf"}
+{"item":"https://example.com/b","error":"`https://example.com/b` has the type `text/html`, which `allow_mime=` does not allow"}
+{"item":"https://example.com/c.pdf","error":"not run, because of `max_items=2`"}
+```
 
 ```markdown
 ## List items

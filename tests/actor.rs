@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use atama::Passer;
-use atama::actor::{Actor, AgentType, ApiVerb, Auth};
+use atama::actor::{Actor, AgentType, ApiVerb, Auth, ForEachOptions};
+use atama::download::DownloadOptions;
 use atama::profile::ModelProfile;
 
 /// Starts a local HTTP server that answers one request per response, in order.
@@ -320,13 +321,14 @@ fn api_call_fails_on_error_status_for_every_verb() {
 
 #[test]
 fn download_saves_file_and_returns_its_path() {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("downloads");
+    let dir = temp_dir("downloads");
     let (url, requests) = serve(vec![(200, "a,b\n1,2\n")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/files/report.csv?version=2"),
+        url: Some(format!("{url}/files/report.csv?version=2")),
         auth: None,
         mime: Some("text/csv".into()),
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     let path = actor.act("ignored input").unwrap();
@@ -347,17 +349,20 @@ fn download_saves_file_and_returns_its_path() {
 fn download_uses_temp_dir_and_default_name() {
     let (url, _requests) = serve(vec![(200, "data")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/"),
+        url: Some(format!("{url}/")),
         auth: None,
         mime: None,
         output_dir: None,
+        options: DownloadOptions::default(),
     };
 
     let path = actor.act("").unwrap();
-    assert_eq!(
-        PathBuf::from(&path),
-        std::env::temp_dir().join("atama").join("download")
-    );
+    // An older file with the name gives the new one a number.
+    let path = PathBuf::from(&path);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(path.parent(), Some(&*std::env::temp_dir().join("atama")));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("download"), "name was: {name}");
 }
 
 #[test]
@@ -365,10 +370,11 @@ fn download_fails_on_error_status() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("failed_downloads");
     let (url, _requests) = serve(vec![(500, "server broke")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/never.bin"),
+        url: Some(format!("{url}/never.bin")),
         auth: None,
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     let err = actor.act("").unwrap_err();
@@ -694,13 +700,14 @@ fn download_sends_auth_header() {
     let dir = temp_dir("download_auth");
     let (url, requests) = serve(vec![(200, "data")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/private.txt"),
+        url: Some(format!("{url}/private.txt")),
         auth: Some(Auth::ApiKey {
             header: "X-API-Key".into(),
             key: Passer::Data("key-123".into()),
         }),
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     actor.act("").unwrap();
@@ -717,10 +724,11 @@ fn download_keeps_binary_content() {
     let bytes: Vec<u8> = (0..=255).collect();
     let (url, _requests) = serve(vec![(200, bytes.clone())]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/image.png"),
+        url: Some(format!("{url}/image.png")),
         auth: None,
         mime: Some("image/png".into()),
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     let path = actor.act("").unwrap();
@@ -733,10 +741,11 @@ fn download_saves_files_larger_than_10_mb() {
     let size = 11 * 1024 * 1024;
     let (url, _requests) = serve(vec![(200, vec![b'z'; size])]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/large.bin"),
+        url: Some(format!("{url}/large.bin")),
         auth: None,
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     let path = actor.act("").unwrap();
@@ -748,10 +757,11 @@ fn download_creates_missing_output_dir() {
     let dir = temp_dir("download_nested").join("a").join("b");
     let (url, _requests) = serve(vec![(200, "data")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/file.txt"),
+        url: Some(format!("{url}/file.txt")),
         auth: None,
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     };
 
     let path = actor.act("").unwrap();
@@ -759,19 +769,25 @@ fn download_creates_missing_output_dir() {
 }
 
 #[test]
-fn download_overwrites_file_with_same_name() {
+fn download_with_overwrite_replaces_the_file() {
     let dir = temp_dir("download_overwrite");
     let (url, _requests) = serve(vec![(200, "first version"), (200, "second")]);
     let actor = Actor::DownloadFromUrl {
-        url: format!("{url}/notes.txt"),
+        url: Some(format!("{url}/notes.txt")),
         auth: None,
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions {
+            overwrite: true,
+            ..Default::default()
+        },
     };
 
     actor.act("").unwrap();
     let path = actor.act("").unwrap();
     assert_eq!(std::fs::read_to_string(path).unwrap(), "second");
+    // The temporary file is gone.
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 }
 
 #[test]
@@ -780,10 +796,14 @@ fn download_uses_default_name_for_unsafe_or_missing_names() {
     for path in ["", "/", "/a/..", "/a/.?x=1"] {
         let (url, _requests) = serve(vec![(200, "data")]);
         let actor = Actor::DownloadFromUrl {
-            url: format!("{url}{path}"),
+            url: Some(format!("{url}{path}")),
             auth: None,
             mime: None,
             output_dir: Some(dir.display().to_string()),
+            options: DownloadOptions {
+                overwrite: true,
+                ..Default::default()
+            },
         };
 
         let saved = actor.act("").unwrap();
@@ -794,12 +814,13 @@ fn download_uses_default_name_for_unsafe_or_missing_names() {
 #[test]
 fn download_fails_when_auth_value_is_missing() {
     let actor = Actor::DownloadFromUrl {
-        url: closed_url(),
+        url: Some(closed_url()),
         auth: Some(Auth::Bearer {
             token: Passer::FromFile("does/not/exist.token".into()),
         }),
         mime: None,
         output_dir: None,
+        options: DownloadOptions::default(),
     };
 
     let err = actor.act("").unwrap_err();
@@ -863,10 +884,11 @@ fn mock_actors_chain_like_real_actors() {
 
 fn download_to(url: &str, output_dir: &std::path::Path) -> Actor {
     Actor::DownloadFromUrl {
-        url: url.into(),
+        url: Some(url.into()),
         auth: None,
         mime: None,
         output_dir: Some(output_dir.display().to_string()),
+        options: DownloadOptions::default(),
     }
 }
 
@@ -896,15 +918,13 @@ fn download_fails_when_output_dir_is_a_file() {
 }
 
 #[test]
-fn download_fails_when_target_path_is_a_directory() {
+fn download_does_not_write_into_a_directory_with_its_name() {
     let dir = temp_dir("download_target_is_dir");
     std::fs::create_dir_all(dir.join("a.txt")).unwrap();
     let (url, _requests) = serve(vec![(200, "content")]);
 
-    let err = download_to(&format!("{url}/a.txt"), &dir)
-        .act("")
-        .unwrap_err();
-    assert!(err.contains("cannot create file"), "error was: {err}");
+    let path = download_to(&format!("{url}/a.txt"), &dir).act("").unwrap();
+    assert_eq!(PathBuf::from(path), dir.join("a-2.txt"));
 }
 
 /// The model profile `p`: the model `test-model` on the server at
@@ -1021,10 +1041,11 @@ fn download_fails_when_the_connection_closes_early() {
 
     let dir = temp_dir("download_closes_early");
     let err = Actor::DownloadFromUrl {
-        url: url.clone(),
+        url: Some(url.clone()),
         auth: None,
         mime: None,
         output_dir: Some(dir.display().to_string()),
+        options: DownloadOptions::default(),
     }
     .act("")
     .unwrap_err();
@@ -1032,6 +1053,11 @@ fn download_fails_when_the_connection_closes_early() {
     assert!(
         err.starts_with(&format!("cannot save `{url}` to `")),
         "error was: {err}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&dir).unwrap().count(),
+        0,
+        "the part stays"
     );
 }
 
@@ -1048,7 +1074,7 @@ fn tavily_search_fails_on_invalid_params() {
 // Foreach
 
 fn for_each(action: Actor) -> Actor {
-    Actor::ForEach(Box::new(action))
+    Actor::ForEach(Box::new(action), ForEachOptions::default())
 }
 
 #[test]
@@ -1126,20 +1152,27 @@ fn read_file_returns_the_content_with_all_its_lines() {
     let path = write_temp("read_file_lines", "notes.txt", content.as_bytes());
     let actor = Actor::ReadFile {
         path: Some(path.clone()),
+        sandbox: false,
     };
     // The path of the action wins over the input.
     assert_eq!(actor.act("ignored input"), Ok(content.to_string()));
 
     let content = "a\nb\n";
     let path = write_temp("read_file_newline", "with newline.txt", content.as_bytes());
-    let actor = Actor::ReadFile { path: Some(path) };
+    let actor = Actor::ReadFile {
+        path: Some(path),
+        sandbox: false,
+    };
     assert_eq!(actor.act(""), Ok(content.to_string()));
 }
 
 #[test]
 fn read_file_reads_the_path_from_the_input() {
     let path = write_temp("read_file_input", "a.txt", b"one\ntwo\n");
-    let actor = Actor::ReadFile { path: None };
+    let actor = Actor::ReadFile {
+        path: None,
+        sandbox: false,
+    };
     // The newline at the end of the previous output is not part of the path.
     assert_eq!(
         actor.act(&format!("  {path}\n")),
@@ -1157,7 +1190,10 @@ fn read_file_reads_the_path_from_the_input() {
 
 #[test]
 fn read_file_fails_without_a_single_readable_path() {
-    let actor = Actor::ReadFile { path: None };
+    let actor = Actor::ReadFile {
+        path: None,
+        sandbox: false,
+    };
     for input in ["", " \n "] {
         assert_eq!(
             actor.act(input),
@@ -1183,7 +1219,12 @@ fn read_file_fails_without_a_single_readable_path() {
     );
 
     let path = write_temp("read_file_binary", "data.bin", &[0xff, 0xfe, 0x00]);
-    let err = Actor::ReadFile { path: Some(path) }.act("").unwrap_err();
+    let err = Actor::ReadFile {
+        path: Some(path),
+        sandbox: false,
+    }
+    .act("")
+    .unwrap_err();
     assert!(err.starts_with("cannot read file `"), "{err}");
 }
 
@@ -1196,6 +1237,7 @@ fn write_file_writes_the_input_and_passes_it_on() {
     let path = dir.join("a").join("b").join("out.txt");
     let actor = Actor::WriteFile {
         path: path.to_string_lossy().into_owned(),
+        sandbox: false,
     };
     let input = "first\n\n  indented\r\nlast without newline";
     assert_eq!(actor.act(input), Ok(input.to_string()));
@@ -1211,7 +1253,10 @@ fn write_file_writes_a_file_in_the_current_directory() {
     // A relative path. The test runs in the package root, so it writes to
     // target/.
     let name = format!("target/atama-write-file-{}.txt", std::process::id());
-    let actor = Actor::WriteFile { path: name.clone() };
+    let actor = Actor::WriteFile {
+        path: name.clone(),
+        sandbox: false,
+    };
     assert_eq!(actor.act("x"), Ok("x".to_string()));
     assert_eq!(std::fs::read_to_string(&name).unwrap(), "x");
     std::fs::remove_file(&name).unwrap();
@@ -1228,6 +1273,7 @@ fn write_file_fails_if_it_cannot_write() {
     let path = file.join("out.txt");
     let err = Actor::WriteFile {
         path: path.to_string_lossy().into_owned(),
+        sandbox: false,
     }
     .act("y")
     .unwrap_err();
@@ -1242,9 +1288,12 @@ fn write_file_fails_if_it_cannot_write() {
 
     // The path is a directory. `/` also has no parent.
     for path in [dir.to_string_lossy().into_owned(), "/".to_string()] {
-        let err = Actor::WriteFile { path: path.clone() }
-            .act("y")
-            .unwrap_err();
+        let err = Actor::WriteFile {
+            path: path.clone(),
+            sandbox: false,
+        }
+        .act("y")
+        .unwrap_err();
         assert!(
             err.starts_with(&format!("cannot write file `{path}`: ")),
             "{err}"
@@ -1350,5 +1399,41 @@ fn bash_sandbox_fails_without_macos() {
     assert_eq!(
         sandbox("true", &[]).act(""),
         Err("`bash-sandbox` needs `sandbox-exec`, which only macOS has".to_string())
+    );
+}
+
+#[test]
+fn foreach_max_items_runs_only_the_first_lines() {
+    let actor: Actor = "foreach max_items=2 mock".parse().unwrap();
+    assert_eq!(actor.act("a\n\nb\nc\n"), Ok("a\nb\n".into()));
+}
+
+#[test]
+fn foreach_on_error_continue_gives_one_json_line_for_each_item() {
+    let actor: Actor = "foreach max_items=2 on_error=continue read_file"
+        .parse()
+        .unwrap();
+    let dir = temp_dir("foreach_continue");
+    std::fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("good.txt").display().to_string();
+    std::fs::write(&good, "two\nlines\n").unwrap();
+
+    let output = actor
+        .act(&format!("/no/such/file\n{good}\nlast\n"))
+        .unwrap();
+    let lines: Vec<serde_json::Value> = output
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{output}");
+    assert_eq!(lines[0]["item"], "/no/such/file");
+    assert!(lines[0]["error"].as_str().unwrap().contains("cannot read"));
+    assert_eq!(
+        lines[1],
+        serde_json::json!({"item": good, "output": "two\nlines\n"})
+    );
+    assert_eq!(
+        lines[2],
+        serde_json::json!({"item": "last", "error": "not run, because of `max_items=2`"})
     );
 }

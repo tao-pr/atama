@@ -52,6 +52,8 @@ impl Processes for FakeProcesses {
 #[derive(Clone, Default)]
 pub struct FakeSignaler {
     pub sent: Arc<Mutex<Vec<u32>>>,
+    /// The process groups that got `SIGKILL`.
+    pub killed: Arc<Mutex<Vec<u32>>>,
     pub ends: Arc<Mutex<Option<FakeProcesses>>>,
     pub fail: Arc<Mutex<Option<String>>>,
 }
@@ -59,6 +61,10 @@ pub struct FakeSignaler {
 impl FakeSignaler {
     pub fn sent(&self) -> Vec<u32> {
         self.sent.lock().unwrap().clone()
+    }
+
+    pub fn killed(&self) -> Vec<u32> {
+        self.killed.lock().unwrap().clone()
     }
 
     /// Ends the process in `processes` at its signal.
@@ -81,6 +87,11 @@ impl Signaler for FakeSignaler {
         if let Some(processes) = self.ends.lock().unwrap().as_ref() {
             processes.end(pid);
         }
+        Ok(())
+    }
+
+    fn kill_group(&self, pid: u32) -> io::Result<()> {
+        self.killed.lock().unwrap().push(pid);
         Ok(())
     }
 }

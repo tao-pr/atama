@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use atama::agent_loop_openai_compat::agent_options::parse_duration;
 use atama::jobserver::{self, Root};
 use atama::progress::{self, DEFAULT_KEEP_RUNS};
 use atama::{
@@ -65,6 +66,9 @@ enum JobserverCommand {
     Ps(PsArgs),
     /// Print the log of a job: its output and the lines of the server
     Logs(LogsArgs),
+    /// Sum up the runs of a job: its time, tokens, models, tool calls and
+    /// failures
+    Summary(SummaryArgs),
     /// Cancel a job: remove a pending job from the queue, or stop a running
     /// job. The job goes to cancelled/ and does not run again
     Cancel(CancelArgs),
@@ -123,6 +127,16 @@ struct LogsArgs {
 }
 
 #[derive(Args, Debug)]
+struct SummaryArgs {
+    /// The ID of the job
+    id: String,
+
+    /// Print the summary as JSON, with each attempt of each task and action
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
 struct StartArgs {
     /// The time between two looks at the queue, as in 1s or 1m. Replaces
     /// `poll` of jobserver.conf
@@ -174,6 +188,23 @@ struct SubmitArgs {
     /// server for this job
     #[arg(long, value_parser = jobserver::OnFailedJob::parse)]
     on_failed_job: Option<jobserver::OnFailedJob>,
+
+    /// The time limit of the job, as 90s, 20m or 2h. It counts from the first
+    /// start, with each restart and the second attempt. Then the server stops
+    /// the job, and the job goes to failed/. The default is no limit
+    #[arg(long, value_parser = parse_max_time)]
+    max_time: Option<Duration>,
+
+    /// The most restarts of the job after its process is lost. The default
+    /// is 3
+    #[arg(long)]
+    max_restarts: Option<u32>,
+}
+
+/// Reads the value of `--max-time`.
+fn parse_max_time(value: &str) -> Result<Duration, String> {
+    parse_duration(value)
+        .map_err(|_| "expected a positive number and a unit, as in 90s, 20m or 2h".to_string())
 }
 
 #[derive(Args, Debug)]
@@ -415,7 +446,11 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
                 &args.job_file,
                 &args.at,
                 &workdir,
-                args.on_failed_job,
+                &jobserver::submit::SubmitOptions {
+                    on_failed_job: args.on_failed_job,
+                    max_time: args.max_time,
+                    max_restarts: args.max_restarts,
+                },
                 now,
             ) {
                 Ok(submitted) => {
@@ -456,6 +491,7 @@ fn jobserver(args: JobserverArgs) -> ExitCode {
         }
         JobserverCommand::Ps(args) => jobserver_ps(&root, &args),
         JobserverCommand::Logs(args) => jobserver_logs(&root, &args),
+        JobserverCommand::Summary(args) => jobserver_summary(&root, &args),
         JobserverCommand::Cancel(args) => jobserver_cancel(&root, &args),
     }
 }
@@ -563,6 +599,32 @@ fn jobserver_ps(root: &Root, args: &PsArgs) -> ExitCode {
         }
         first = false;
         std::thread::sleep(interval);
+    }
+}
+
+/// Prints the summary of a job of `root`. The exit status is 0, or 2 if no
+/// job has the ID. It does not say whether the job succeeded.
+fn jobserver_summary(root: &Root, args: &SummaryArgs) -> ExitCode {
+    let now = chrono::Local::now().fixed_offset();
+    match jobserver::summary::collect(root, &args.id, now, progress::process_alive) {
+        Ok(Some(json)) => {
+            match args.json {
+                true => println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json).expect("a JSON value serializes")
+                ),
+                false => print!("{}", jobserver::summary::render(&json)),
+            }
+            ExitCode::SUCCESS
+        }
+        Ok(None) => {
+            print_error(&format!("no job has the ID {}", args.id));
+            ExitCode::from(2)
+        }
+        Err(err) => {
+            print_error(&format!("cannot read the job {}: {err}", args.id));
+            ExitCode::FAILURE
+        }
     }
 }
 

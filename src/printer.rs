@@ -135,8 +135,8 @@ pub fn format_job(job: &Job, color: bool) -> String {
 /// steps run an agent and with which model. The agent of a `foreach` action
 /// has the same background.
 fn format_action(action: &Actor, color: bool) -> String {
-    if let Actor::ForEach(inner) = action {
-        return format!("foreach {}", format_action(inner, color));
+    if let Actor::ForEach(inner, options) = action {
+        return format!("foreach {options}{}", format_action(inner, color));
     }
     if let Actor::Looped { inner, block, .. } = action {
         return format!("{} loop={}", format_action(inner, color), block.name);

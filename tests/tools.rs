@@ -79,10 +79,10 @@ fn old_paths_name_the_same_items() {
     let tool: Box<dyn atama::agent_loop_openai_compat::Tool> = Box::new(Bash::default());
     let _: Box<dyn Tool> = tool;
     let _: Bash = old::Bash::default();
-    let _: ReadFile = old::ReadFile;
+    let _: ReadFile = old::ReadFile::default();
     let _: WriteFile = old::WriteFile::default();
-    let _: ListFiles = old::ListFiles;
-    let _: Limited = old::Limited::new(Box::new(ReadFile), None, None);
+    let _: ListFiles = old::ListFiles::default();
+    let _: Limited = old::Limited::new(Box::new(ReadFile::default()), None, None);
     assert_eq!(old::TOOL_NAMES, TOOL_NAMES);
     assert_eq!(old::MAX_RESULT_CHARS, MAX_RESULT_CHARS);
     assert_eq!(old::DEFAULT_MAX_CALLS, DEFAULT_MAX_CALLS);
@@ -154,12 +154,21 @@ fn file_tools_write_read_and_list() {
             .unwrap(),
         format!("wrote 5 characters to `{path}`")
     );
-    assert_eq!(ReadFile.call(&json!({"path": path})).unwrap(), "héllo");
+    assert_eq!(
+        ReadFile::default().call(&json!({"path": path})).unwrap(),
+        "héllo"
+    );
     let sub = dir.join("sub");
     let sub = sub.to_str().unwrap();
-    assert_eq!(ListFiles.call(&json!({"dir": sub})).unwrap().trim(), path);
     assert_eq!(
-        ListFiles
+        ListFiles::default()
+            .call(&json!({"dir": sub}))
+            .unwrap()
+            .trim(),
+        path
+    );
+    assert_eq!(
+        ListFiles::default()
             .call(&json!({"dir": sub, "pattern": "*.md"}))
             .unwrap()
             .trim(),
@@ -171,7 +180,7 @@ fn file_tools_write_read_and_list() {
 #[test]
 fn tools_fail_on_a_missing_argument() {
     assert_eq!(
-        ReadFile.call(&json!({})).unwrap_err(),
+        ReadFile::default().call(&json!({})).unwrap_err(),
         "missing string argument `path`"
     );
     assert_eq!(
@@ -181,7 +190,7 @@ fn tools_fail_on_a_missing_argument() {
         "missing string argument `content`"
     );
     assert_eq!(
-        ListFiles
+        ListFiles::default()
             .call(&json!({"dir": ".", "pattern": 1}))
             .unwrap_err(),
         "missing string argument `pattern`"
@@ -292,11 +301,11 @@ mod approval {
 
     #[test]
     fn only_the_read_tools_are_read_only() {
-        assert!(ReadFile.read_only());
-        assert!(ListFiles.read_only());
+        assert!(ReadFile::default().read_only());
+        assert!(ListFiles::default().read_only());
         assert!(!WriteFile::default().read_only());
         assert!(!Bash::default().read_only());
-        assert!(Limited::new(Box::new(ReadFile), None, None).read_only());
+        assert!(Limited::new(Box::new(ReadFile::default()), None, None).read_only());
         let (tool, _) = counter();
         assert!(!tool.read_only());
     }
@@ -335,7 +344,7 @@ mod approval {
 
     #[test]
     fn each_level_asks_for_its_tools() {
-        let read = ReadFile;
+        let read = ReadFile::default();
         let write = WriteFile::default();
         assert!(!Autonomy::NoAsk.must_ask(&read));
         assert!(!Autonomy::NoAsk.must_ask(&write));
@@ -438,7 +447,11 @@ mod approval {
         let mut tool = Approval::new(tool, Autonomy::NoAsk, approver.clone());
         assert_eq!(tool.call(&json!({})).unwrap(), "ok");
         assert_eq!(calls.get(), 1);
-        let mut read = Approval::new(Box::new(ReadFile), Autonomy::AskIfRisky, approver);
+        let mut read = Approval::new(
+            Box::new(ReadFile::default()),
+            Autonomy::AskIfRisky,
+            approver,
+        );
         assert!(read.read_only());
         assert!(read.call(&json!({})).is_err());
         assert!(asked.borrow().is_empty());
@@ -578,4 +591,25 @@ fn web_search_cuts_a_long_result() {
     let mut tool = WebSearch::new(url, tavily_env);
     let result = tool.call(&json!({"query": "rust"})).unwrap();
     assert!(result.ends_with("characters]"), "{result}");
+}
+
+#[test]
+fn web_search_stops_at_the_deadline_of_the_run() {
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Through `Limited`, as in an agent.
+    let search = WebSearch::new(&url, tavily_env);
+    let mut tool = Limited::new(Box::new(search), Some(5), Some(5));
+    let start = Instant::now();
+    tool.set_deadline_time(Some(start + Duration::from_millis(300)));
+    let err = tool.call(&json!({"query": "rust"})).unwrap_err();
+    assert_eq!(
+        err,
+        format!("the search at `{url}/search` did not answer in 1s")
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let err = tool.call(&json!({"query": "rust"})).unwrap_err();
+    assert_eq!(err, "the time limit of the run is used");
 }

@@ -21,7 +21,9 @@
 //!
 //! The keys are options of the action (see [`BLOCK_KEYS`]), and `tools`. A
 //! list of text, such as `success:`, becomes one value with one
-//! `- <item>` line for each item. An option of the action replaces the same
+//! `- <item>` line for each item. `max_total_calls=<n>` of a tool counts the
+//! calls of all actions with the block, because each clone of a [`BudgetBlock`]
+//! shares the count (see [`TotalCalls`]). An option of the action replaces the same
 //! option of the block (see [`BudgetBlock::merge`]).
 
 use std::collections::BTreeMap;
@@ -31,6 +33,7 @@ use crate::agent_loop_openai_compat::tools::{
     DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES, Limited, TOOL_NAMES, tool_by_name,
 };
 use crate::schema::{MAX_NAME_CHARS, is_name};
+use crate::tools::TotalCalls;
 
 /// The options of an action that a budget block can set, besides `tools`.
 pub const BLOCK_KEYS: [&str; 16] = [
@@ -54,7 +57,7 @@ pub const BLOCK_KEYS: [&str; 16] = [
 
 /// The options that only the action can set, because they change with
 /// each action. A budget block with one of them is an error.
-pub const ACTION_KEYS: [&str; 3] = ["task", "protect", "guardrails"];
+pub const ACTION_KEYS: [&str; 4] = ["task", "protect", "sandbox", "guardrails"];
 
 /// The budget blocks of a job, by name.
 pub type BudgetBlocks = BTreeMap<String, BudgetBlock>;
@@ -77,6 +80,8 @@ pub struct ToolLimits {
     pub max_calls: u32,
     /// From `max_failures=<n>`. The default is [`DEFAULT_MAX_FAILURES`].
     pub max_failures: u32,
+    /// From `max_total_calls=`: the calls of all actions with the block.
+    pub total: Option<TotalCalls>,
 }
 
 /// The name of a budget block from its opening fence, as in `fix-tests` from
@@ -181,7 +186,8 @@ pub fn parse_block(name: &str, lines: &[&str]) -> Result<BudgetBlock, (usize, St
     Ok(block)
 }
 
-/// Reads one item of `tools:`: `<name> [max_calls=<n>] [max_failures=<n>]`.
+/// Reads one item of `tools:`: `<name> [max_calls=<n>] [max_failures=<n>]
+/// [max_total_calls=<n>]`.
 fn parse_tool(item: &str) -> Result<ToolLimits, String> {
     let mut words = item.split_whitespace();
     let name = words.next().unwrap_or_default();
@@ -196,24 +202,26 @@ fn parse_tool(item: &str) -> Result<ToolLimits, String> {
         name: name.to_string(),
         max_calls: DEFAULT_MAX_CALLS,
         max_failures: DEFAULT_MAX_FAILURES,
+        total: None,
     };
     for word in words {
         let (key, value) = word.split_once('=').unwrap_or((word, ""));
-        let limit = match key {
-            "max_calls" => &mut tool.max_calls,
-            "max_failures" => &mut tool.max_failures,
-            _ => {
-                return Err(format!(
-                    "unknown limit `{word}` of tool `{name}`, expected `max_calls=<n>` or \
-                     `max_failures=<n>`"
-                ));
-            }
-        };
-        *limit = value
+        if !["max_calls", "max_failures", "max_total_calls"].contains(&key) {
+            return Err(format!(
+                "unknown limit `{word}` of tool `{name}`, expected `max_calls=<n>`, \
+                 `max_failures=<n>` or `max_total_calls=<n>`"
+            ));
+        }
+        let limit: u32 = value
             .parse()
             .ok()
             .filter(|n| *n > 0)
             .ok_or_else(|| format!("`{word}` of tool `{name}` is not a positive number"))?;
+        match key {
+            "max_calls" => tool.max_calls = limit,
+            "max_failures" => tool.max_failures = limit,
+            _ => tool.total = Some(TotalCalls::new(limit)),
+        }
     }
     Ok(tool)
 }
@@ -239,11 +247,8 @@ impl BudgetBlock {
         let tools = self.tools.as_ref()?;
         let tools = tools.iter().map(|limits| -> Box<dyn Tool> {
             let tool = tool_by_name(&limits.name).expect("parse_tool accepts only known tools");
-            Box::new(Limited::new(
-                tool,
-                Some(limits.max_calls),
-                Some(limits.max_failures),
-            ))
+            let limited = Limited::new(tool, Some(limits.max_calls), Some(limits.max_failures));
+            Box::new(limited.total(limits.total.clone()))
         });
         Some(tools.collect())
     }

@@ -2,11 +2,14 @@
 //! `/chat/completions` endpoint, for example OpenAI, Ollama, vLLM or
 //! LM Studio.
 
+use std::thread;
+use std::time::Instant;
+
 use serde_json::{Value, json};
 use ureq::Agent;
 
 use super::{ChatClient, Message, Reply, Tool, ToolCall};
-use crate::http;
+use crate::http::{self, ReadError};
 use crate::schema::OutputSchema;
 
 /// Sends each step of the conversation to `<base_url>/chat/completions`.
@@ -16,6 +19,8 @@ pub struct OpenAiClient {
     api_key: Option<String>,
     thinking: Option<bool>,
     output_schema: Option<OutputSchema>,
+    /// The end of the time limit of the run, if set.
+    deadline_time: Option<Instant>,
     agent: Agent,
 }
 
@@ -30,6 +35,7 @@ impl OpenAiClient {
             api_key,
             thinking: None,
             output_schema: None,
+            deadline_time: None,
             agent: http::agent(),
         }
     }
@@ -69,20 +75,47 @@ impl ChatClient for OpenAiClient {
         let body = request_body(&self.model, messages, &[], self.thinking, format);
         self.send(body)
     }
+
+    fn set_deadline_time(&mut self, deadline_time: Option<Instant>) {
+        self.deadline_time = deadline_time;
+    }
 }
 
 impl OpenAiClient {
     /// Sends `body` to the server, and reads the reply.
+    ///
+    /// At `deadline_time`, it closes the connection and fails, so the server
+    /// can stop the model.
     fn send(&mut self, body: Value) -> Result<Reply, String> {
         let mut request = self.agent.post(&self.url);
         if let Some(key) = &self.api_key {
             request = request.header("Authorization", format!("Bearer {key}"));
         }
         let url = &self.url;
+        let late =
+            || format!("the model at `{url}` did not answer in the time that was left for the run");
+        if let Some(deadline_time) = self.deadline_time {
+            let left = deadline_time.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(late());
+            }
+            // The limit is for the whole request, the body included.
+            request = request.config().timeout_global(Some(left)).build();
+        }
         let response = request
             .content_type("application/json")
             .send(body.to_string());
-        let text = http::read_response(url, response)?;
+        let text = http::read_response_in_time(url, response).map_err(|err| match err {
+            ReadError::Timeout => {
+                // The run looks at the clock after this error, so the error
+                // must not come before the deadline.
+                if let Some(deadline_time) = self.deadline_time {
+                    thread::sleep(deadline_time.saturating_duration_since(Instant::now()));
+                }
+                late()
+            }
+            ReadError::Other(err) => err,
+        })?;
         let json: Value = serde_json::from_str(&text)
             .map_err(|err| format!("response from `{url}` is not JSON: {err}"))?;
         parse_reply(&json).ok_or_else(|| format!("response from `{url}` has no message"))

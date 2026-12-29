@@ -8,7 +8,7 @@
 //! job ([`launch`]) and the main loop ([`server`]). Phase 3 is the
 //! recovery of the jobs in `running/` ([`recover`]). Phase 5 is the
 //! views: `atama jobserver ps` ([`ps`]), `atama jobserver logs`
-//! ([`logs`]), and the cleanup of the old jobs ([`clean`]). Phase 4 adds
+//! ([`logs`]), `atama jobserver summary` ([`summary`]), and the cleanup of the old jobs ([`clean`]). Phase 4 adds
 //! `atama jobserver cancel` ([`cancel`]). The server
 //! uses `flock`, `setsid` and signals, so it is for Unix only.
 
@@ -30,6 +30,7 @@ pub mod schedule;
 pub mod server;
 pub mod status;
 pub mod submit;
+pub mod summary;
 pub mod view;
 
 use std::path::PathBuf;

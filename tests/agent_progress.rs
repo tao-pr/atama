@@ -150,6 +150,7 @@ fn an_autonomous_run_reports_steps_iterations_tools_and_checks() {
     assert_eq!(agent["token_budget"], 1_000);
     assert_eq!(agent["tool_calls"], 2);
     assert_eq!(agent["last_tool"], "edit");
+    assert_eq!(agent["recent_tools"], serde_json::json!(["edit", "edit"]));
     assert_eq!(agent["time_limit_s"], 600);
     assert!(agent["context_tokens"].as_u64().unwrap() > 0);
     assert_eq!(agent["last_check"], "exit status: 1 / 3 tests failed");
@@ -239,4 +240,122 @@ fn a_context_stop_and_a_handoff_are_events_with_the_context() {
         assert_eq!(found[0]["limit"], 50);
         remove_dir(&dir);
     }
+}
+
+#[test]
+fn the_usage_counts_failed_and_denied_calls_and_the_tokens_of_the_judge() {
+    use atama::agent_loop_openai_compat::agent_options::ToolGuard;
+
+    let verdict =
+        |pass: bool| text(&serde_json::json!({"pass": pass, "reason": "because"}).to_string());
+    let (dir, progress, action) = running_action("usage");
+    let script = vec![
+        call("edit"),
+        verdict(true),
+        call("missing"),
+        verdict(true),
+        call("edit"),
+        verdict(false),
+        text("done"),
+        // The success judge answers after the last step.
+        verdict(true),
+    ];
+    AgentToolLoop::new(AgentType::Autonomous)
+        .success(Some("It works.".into()))
+        .guardrails(Some("Be careful.".into()))
+        .guard(ToolGuard::Judge)
+        .with_tools(vec![Box::new(Edit)])
+        .progress(action)
+        .run_with(&mut Scripted(script.into()), "fix it", "")
+        .unwrap();
+    progress.flush();
+    let path = progress.dir().unwrap().join(STATE_FILE);
+    let state: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    let usage = &state["tasks"][0]["actions"][0]["usage"];
+    assert_eq!(usage["tokens"], 80);
+    assert_eq!(usage["agent_runs"], 1);
+    assert_eq!(
+        usage["tools"],
+        serde_json::json!({
+            "edit": {"calls": 2, "failed": 0, "denied": 1},
+            "missing": {"calls": 1, "failed": 1, "denied": 0},
+        })
+    );
+    remove_dir(&dir);
+}
+
+#[test]
+fn a_used_time_limit_gives_the_status_time_up() {
+    let (dir, progress, action) = running_action("time-up");
+    let start = std::time::Instant::now();
+    // Each look at the clock is 7 seconds later.
+    let looks = std::cell::Cell::new(0);
+    let mut client = Scripted(vec![call("edit"), call("edit"), call("edit")].into());
+    let output = AgentToolLoop::new(AgentType::Autonomous)
+        .max_steps(20)
+        .max_time(Some(Duration::from_secs(30)))
+        .clock(move || {
+            looks.set(looks.get() + 1);
+            start + Duration::from_secs(7 * (looks.get() - 1))
+        })
+        .with_tools(vec![Box::new(Edit)])
+        .progress(action.clone())
+        .run_with(&mut client, "fix it", "")
+        .unwrap();
+    assert_eq!(output, "");
+    action.end(Ok(()));
+    progress.task_ended(0, atama::TaskStatus::TimeUp, 1);
+    progress.finish(&atama::JobReport {
+        outcome: atama::JobOutcome::Completed,
+        restarts: 0,
+        tasks: vec![atama::TaskReport {
+            id: "Fix".into(),
+            status: atama::TaskStatus::TimeUp,
+            attempts: 1,
+        }],
+    });
+
+    let read = |name: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(progress.dir().unwrap().join(name)).unwrap())
+            .unwrap()
+    };
+    let state = read(STATE_FILE);
+    assert_eq!(state["status"], "succeeded");
+    assert_eq!(state["tasks"][0]["status"], "time_up");
+    assert_eq!(state["tasks"][0]["actions"][0]["status"], "time_up");
+    let summary = read("summary.json");
+    assert_eq!(summary["tasks"][0]["status"], "time_up");
+    assert_eq!(summary["failures"], serde_json::json!([]));
+
+    let events = events(&progress);
+    let named = |name: &str| {
+        events
+            .iter()
+            .filter(|e| e["event"] == name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(named("time_warning").len(), 1);
+    assert!(named("time_warning")[0]["left_s"].as_u64().unwrap() <= 15);
+    assert_eq!(
+        named("time_up")[0]["reason"],
+        "`agent:autonomous` did not finish in its time limit of 30s"
+    );
+    assert_eq!(
+        atama::progress::Status::parse("time_up"),
+        Some(atama::progress::Status::TimeUp)
+    );
+    remove_dir(&dir);
+}
+
+#[test]
+fn the_state_keeps_the_names_of_the_last_10_tool_calls() {
+    let (dir, progress, action) = running_action("recent-tools");
+    for number in 1..=12 {
+        action.tool_called(&format!("tool-{number}"));
+    }
+    let agent = agent_state(&progress);
+    assert_eq!(agent["tool_calls"], 12);
+    let expected: Vec<String> = (3..=12).map(|number| format!("tool-{number}")).collect();
+    assert_eq!(agent["recent_tools"], serde_json::json!(expected));
+    remove_dir(&dir);
 }

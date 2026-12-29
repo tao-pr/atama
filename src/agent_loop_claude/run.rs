@@ -9,7 +9,7 @@
 //! sends the error as the next `user.message`, up to `max_turns`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -96,6 +96,8 @@ pub struct ClaudeAgentRun<'a> {
     handoff: Option<String>,
     /// The tokens of the session and of the judge.
     used_tokens: u64,
+    /// The model ID of the agent, for the summary of the run.
+    model: Option<String>,
     /// The cost of the session in cents, from the last `session.usage`.
     cost_cents: Option<u64>,
 }
@@ -124,6 +126,7 @@ impl<'a> ClaudeAgentRun<'a> {
             handoff: None,
             used_tokens: 0,
             cost_cents: None,
+            model: None,
         }
     }
 
@@ -298,9 +301,14 @@ impl<'a> ClaudeAgentRun<'a> {
                 }
             },
         };
+        let tokens = self.used_tokens + self.judge_tokens.get();
+        if tokens > 0 {
+            // The judge can answer after the last usage event.
+            self.progress.agent(|agent| agent.tokens = tokens);
+        }
         RoundResult {
             outcome,
-            tokens: self.used_tokens + self.judge_tokens.get(),
+            tokens,
             cost_cents: self.cost_cents,
         }
     }
@@ -344,10 +352,11 @@ impl<'a> ClaudeAgentRun<'a> {
                 OnAsk::Prompt => Rc::new(RefCell::new(PromptApprover::new())),
                 OnAsk::Deny => Rc::new(RefCell::new(DenyApprover)),
                 OnAsk::Judge => {
-                    let client = self
+                    let mut client = self
                         .judge_client
                         .take()
                         .expect("run_with_env makes the client of the judge");
+                    client.set_deadline_time(Some(deadline));
                     let guardrails = config.guardrails.as_deref().unwrap_or_default();
                     let judge = JudgeApprover::new(client, guardrails);
                     self.judge_tokens = judge.tokens();
@@ -355,6 +364,11 @@ impl<'a> ClaudeAgentRun<'a> {
                 }
             },
         };
+        let denied = Rc::new(Cell::new(false));
+        let approver: Rc<RefCell<dyn Approver>> = Rc::new(RefCell::new(NotedApprover {
+            approver,
+            denied: denied.clone(),
+        }));
         let mut tools = match self.tools.take() {
             Some(tools) => tools,
             None => LocalTools::from_names(&config.local_tools, config.autonomy, approver.clone())?,
@@ -371,6 +385,7 @@ impl<'a> ClaudeAgentRun<'a> {
         // gets `user.interrupt` and does not run on without the job.
         let _hold = crate::signals::hold();
         let session = self.start_session(api, config)?;
+        self.progress.agent_run_started(self.model.as_deref());
         self.progress.agent(|agent| {
             agent.agent = "claude-agent".to_string();
             agent.profile = Some(config.profile.clone());
@@ -395,6 +410,8 @@ impl<'a> ClaudeAgentRun<'a> {
             reconnects: 0,
         };
         api.send_events(&run.id, &[user_message(&message)])?;
+        // The names of the native tool calls without a result, by their ID.
+        let mut native_calls: HashMap<String, String> = HashMap::new();
 
         loop {
             let now = (self.clock)();
@@ -431,10 +448,33 @@ impl<'a> ClaudeAgentRun<'a> {
                 if let SessionEvent::AgentToolUse { name, .. }
                 | SessionEvent::CustomToolUse { name, .. } = &event
                 {
-                    self.progress.agent(|agent| {
-                        agent.tool_calls += 1;
-                        agent.last_tool = Some(name.clone());
-                    });
+                    self.progress.tool_called(name);
+                }
+                match &event {
+                    SessionEvent::AgentToolUse {
+                        id,
+                        name,
+                        permission,
+                        ..
+                    } => {
+                        if *permission == Permission::Deny {
+                            self.progress.tool_denied(name);
+                        } else {
+                            native_calls.insert(id.clone(), name.clone());
+                        }
+                    }
+                    SessionEvent::AgentToolResult {
+                        tool_use_id: Some(id),
+                        is_error,
+                        ..
+                    } => {
+                        if let Some(name) = native_calls.remove(id)
+                            && *is_error
+                        {
+                            self.progress.tool_failed(&name);
+                        }
+                    }
+                    _ => {}
                 }
                 match event {
                     SessionEvent::AgentMessage { text, .. } => {
@@ -442,10 +482,16 @@ impl<'a> ClaudeAgentRun<'a> {
                         run.last_reply = Some(text);
                     }
                     SessionEvent::CustomToolUse { id, name, input } => {
+                        denied.set(false);
                         let (content, is_error) = match tools.call(&name, &input) {
                             Ok(result) => (result, false),
                             Err(error) => (error, true),
                         };
+                        if denied.get() {
+                            self.progress.tool_denied(&name);
+                        } else if is_error {
+                            self.progress.tool_failed(&name);
+                        }
                         self.write_debug(&format!(
                             "{name} {}: {content}",
                             if is_error { "failed" } else { "returned" }
@@ -468,6 +514,11 @@ impl<'a> ClaudeAgentRun<'a> {
                         permission: Permission::Ask,
                     } => {
                         let answer = approver.borrow_mut().approve(&name, &input);
+                        if answer.is_err() {
+                            // Its result is an error too, but it did not run.
+                            native_calls.remove(&id);
+                            self.progress.tool_denied(&name);
+                        }
                         let confirmation = match answer {
                             Ok(()) => json!({
                                 "type": "user.tool_confirmation",
@@ -495,8 +546,12 @@ impl<'a> ClaudeAgentRun<'a> {
                     SessionEvent::Usage { usage, .. } => {
                         run.tokens = usage.total_tokens();
                         self.used_tokens = run.tokens;
-                        if usage.list_cost_cents.is_some() {
-                            self.cost_cents = usage.list_cost_cents;
+                        if let Some(cents) = usage.list_cost_cents {
+                            let added = cents.saturating_sub(self.cost_cents.unwrap_or(0));
+                            self.progress.usage(|usage| {
+                                usage.cost_cents = Some(usage.cost_cents.unwrap_or(0) + added);
+                            });
+                            self.cost_cents = Some(cents);
                         }
                         let tokens = run.tokens + self.judge_tokens.get();
                         self.progress.agent(|agent| agent.tokens = tokens);
@@ -601,6 +656,7 @@ impl<'a> ClaudeAgentRun<'a> {
         };
         let agent = match &config.agent {
             AgentSource::Managed(definition) => {
+                self.model = Some(definition.model.clone());
                 let lock = lock
                     .as_mut()
                     .expect("the lock is loaded for a managed agent");
@@ -610,6 +666,11 @@ impl<'a> ClaudeAgentRun<'a> {
             AgentSource::Existing(id) => {
                 let agent = api.get_agent(id)?;
                 check_existing_agent(&agent, &config.local_tools)?;
+                // The API gives the model as an object or as its ID.
+                self.model = agent["model"]["id"]
+                    .as_str()
+                    .or(agent["model"].as_str())
+                    .map(str::to_string);
                 match agent["version"].as_u64() {
                     Some(version) => json!({"type": "agent", "id": id, "version": version}),
                     None => json!(id),
@@ -657,6 +718,9 @@ impl<'a> ClaudeAgentRun<'a> {
         let name = config.judge_model.as_deref().unwrap_or_default();
         let judge = named_profile(name, self.judge_profile.as_ref())?;
         let api_key = read_api_key(judge, env)?;
+        self.progress.usage(|usage| {
+            usage.judge_models.insert(judge.model.clone());
+        });
         Ok(Box::new(
             OpenAiClient::new(&judge.base_url, &judge.model, api_key).with_thinking(judge.thinking),
         ))
@@ -873,6 +937,21 @@ fn compaction_error(session: &str, compactions: u32, config: &ClaudeAgentConfig)
             "the session `{session}` compacted its context, and `on_context_full={on_full}` \
              ends the run"
         ),
+    }
+}
+
+/// An approver that notes a denied call, so that the summary of the run
+/// counts it as denied and not as failed.
+struct NotedApprover {
+    approver: Rc<RefCell<dyn Approver>>,
+    denied: Rc<Cell<bool>>,
+}
+
+impl Approver for NotedApprover {
+    fn approve(&mut self, tool: &str, arguments: &Value) -> Result<(), String> {
+        let answer = self.approver.borrow_mut().approve(tool, arguments);
+        self.denied.set(answer.is_err());
+        answer
     }
 }
 

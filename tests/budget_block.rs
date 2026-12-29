@@ -2,6 +2,7 @@
 
 use serde_json::json;
 
+use atama::agent_loop_openai_compat::Tool;
 use atama::agent_loop_openai_compat::tools::{DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES};
 use atama::budget_block::{
     BudgetBlock, BudgetBlocks, ToolLimits, block_name, budget_name, check_name, parse_block,
@@ -18,7 +19,7 @@ fn parse(lines: &[&str]) -> Result<BudgetBlock, (usize, String)> {
 
 #[test]
 fn rejects_the_options_of_one_action() {
-    for key in ["task", "protect", "guardrails"] {
+    for key in ["task", "protect", "sandbox", "guardrails"] {
         let line = format!("{key}: x");
         assert_eq!(
             parse(&["max_time: 20m", &line]),
@@ -81,11 +82,13 @@ fn reads_options_lists_and_tools() {
                 name: "read_file".into(),
                 max_calls: DEFAULT_MAX_CALLS,
                 max_failures: DEFAULT_MAX_FAILURES,
+                total: None,
             },
             ToolLimits {
                 name: "bash".into(),
                 max_calls: 40,
                 max_failures: 5,
+                total: None,
             },
         ])
     );
@@ -98,7 +101,7 @@ fn reads_options_lists_and_tools() {
 
 #[test]
 fn rejects_invalid_lines() {
-    let cases: [(&[&str], usize, &str); 11] = [
+    let cases: [(&[&str], usize, &str); 12] = [
         (
             &["- item"],
             0,
@@ -142,8 +145,13 @@ fn rejects_invalid_lines() {
         (
             &["tools:", "- bash timeout=3"],
             0,
-            "unknown limit `timeout=3` of tool `bash`, expected `max_calls=<n>` or \
-             `max_failures=<n>`",
+            "unknown limit `timeout=3` of tool `bash`, expected `max_calls=<n>`, \
+             `max_failures=<n>` or `max_total_calls=<n>`",
+        ),
+        (
+            &["tools:", "- bash max_total_calls=x"],
+            0,
+            "`max_total_calls=x` of tool `bash` is not a positive number",
         ),
         (
             &["tools:", "- bash max_calls=0"],
@@ -192,6 +200,70 @@ fn makes_the_tools_of_the_block_with_their_limits() {
     let tools = block.make_tools().unwrap();
     assert_eq!(tools[0].name(), "web_search");
     assert!(tools[0].read_only());
+}
+
+#[test]
+fn all_actions_with_a_block_share_max_total_calls() {
+    let lines = [
+        "tools:",
+        "- read_file max_calls=3 max_total_calls=4",
+        "- list_files",
+    ];
+    let block = parse(&lines).unwrap();
+    let read = |tools: &mut Vec<Box<dyn Tool>>| tools[0].call(&json!({"path": "Cargo.toml"}));
+    let mut first = block.clone().make_tools().unwrap();
+    let mut second = block.clone().make_tools().unwrap();
+    for _ in 0..3 {
+        read(&mut first).unwrap();
+    }
+    // The limit of one run does not use a call of the other runs.
+    assert_eq!(
+        read(&mut first).unwrap_err(),
+        "tool `read_file` used its limit of 3 calls"
+    );
+    assert!(second[0].available());
+    // A failed call counts too.
+    second[0].call(&json!({"path": "missing.txt"})).unwrap_err();
+    assert!(!second[0].available());
+    assert_eq!(
+        read(&mut second).unwrap_err(),
+        "tool `read_file` used its limit of 4 calls for all actions of the budget block"
+    );
+    assert!(!block.make_tools().unwrap()[0].available());
+    assert!(second[1].available());
+    // The next run of the job reads the job again, and starts at 0.
+    let again = parse(&lines).unwrap();
+    assert_eq!(again, block);
+    assert!(again.make_tools().unwrap()[0].available());
+    let other = parse(&[
+        "tools:",
+        "- read_file max_calls=3 max_total_calls=5",
+        "- list_files",
+    ]);
+    assert_ne!(other.unwrap(), block);
+}
+
+#[test]
+fn parallel_actions_do_not_use_more_than_max_total_calls() {
+    let block = parse(&["tools:", "- read_file max_total_calls=20"]).unwrap();
+    let ok: usize = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let block = block.clone();
+                scope.spawn(move || {
+                    let mut tools = block.make_tools().unwrap();
+                    (0..10)
+                        .filter(|_| tools[0].call(&json!({"path": "Cargo.toml"})).is_ok())
+                        .count()
+                })
+            })
+            .collect();
+        threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .sum()
+    });
+    assert_eq!(ok, 20);
 }
 
 #[test]

@@ -263,7 +263,7 @@ fn the_loops_sample_has_a_normal_loop_and_a_long_loop() {
     // Both agents read the same task file, and their tasks differ only in
     // the path of the HTML file.
     for task in [&job.tasks[1], &job.tasks[2]] {
-        let Actor::ReadFile { path } = &task.actions[0] else {
+        let Actor::ReadFile { path, .. } = &task.actions[0] else {
             panic!("not read_file: {:?}", task.actions[0]);
         };
         assert_eq!(
@@ -284,7 +284,7 @@ fn the_judge_sample_has_a_writer_and_a_larger_judge() {
     assert_eq!(names, ["Prepare", "Write the guide"]);
 
     let actions = &job.tasks[1].actions;
-    let Actor::ReadFile { path } = &actions[0] else {
+    let Actor::ReadFile { path, .. } = &actions[0] else {
         panic!("not read_file: {:?}", actions[0]);
     };
     assert_eq!(path.as_deref(), Some("./jobs/tasks/git_undo_notes.md"));

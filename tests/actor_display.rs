@@ -3,6 +3,7 @@
 
 use atama::Passer;
 use atama::actor::{Actor, AgentType, Auth};
+use atama::download::DownloadOptions;
 
 #[test]
 fn writes_actions_back_as_statements() {
@@ -11,6 +12,14 @@ fn writes_actions_back_as_statements() {
         "api_call GET https://x.test",
         "api_call POST https://x.test payload={} input_file=in.json",
         "download https://x.test/a.zip mime=application/zip output_dir=out",
+        "download",
+        "download https://x.test/a?b=c",
+        "download output_dir=out overwrite=true public_only=true allow_mime=application/pdf,text/csv max_mb=25 timeout=1m sandbox=workdir",
+        "foreach max_items=20 on_error=continue download output_dir=out",
+        "foreach max_items=3 bash wc -c",
+        "read_file ./notes.txt sandbox=workdir",
+        "read_file sandbox=workdir",
+        "write_file \"my out.txt\" sandbox=workdir",
         "mock",
         "mock fail",
         "agent:summarizer",
@@ -82,10 +91,11 @@ fn hides_auth_secrets_when_written_back() {
     ];
     for (auth, kind) in others {
         let actor = Actor::DownloadFromUrl {
-            url: "https://x.test/a.txt".into(),
+            url: Some("https://x.test/a.txt".into()),
             auth: Some(auth),
             mime: None,
             output_dir: None,
+            options: DownloadOptions::default(),
         };
         assert_eq!(
             actor.to_string(),

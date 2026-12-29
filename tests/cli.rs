@@ -1009,13 +1009,15 @@ fn a_long_loop_runs_rounds_and_reports_them() {
         )
         .leak(),
         completion(r#"{"role":"assistant","content":"Done."}"#).leak(),
+        // The judge of the loop.
+        r#"{"choices":[{"message":{"role":"assistant","content":"{\"pass\":true,\"reason\":\"ok\"}"}}],"usage":{"total_tokens":7}}"#,
     ];
     let (url, server) = serve(replies);
     let (dir, job) = job_in_temp_dir(
         "long-loop",
         &format!(
             "```config\nlocal: model=qwen, base_url={url}\n```\n\
-             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\n```\n\
+             ```loop:night\nmax_time: 10m\nsuccess_check: test -f done.txt\nsuccess: The file exists.\njudge_model: local\n```\n\
              # Loop job\n## Fix\n- actions:\n  - agent:coder\n    - model=local\n    \
              - loop=night\n    - task=Make done.txt.\n"
         ),
@@ -1044,6 +1046,18 @@ fn a_long_loop_runs_rounds_and_reports_them() {
     assert_eq!(agent["round"], 2, "state was: {state}");
     assert_eq!(agent["max_rounds"], 10);
     let run_dir = dir.join("runs").join(state["run_id"].as_str().unwrap());
+    let summary = fs::read_to_string(run_dir.join("summary.json")).unwrap();
+    let summary: serde_json::Value = serde_json::from_str(&summary).unwrap();
+    let model = &summary["models"][0];
+    assert_eq!(model["model"], "qwen");
+    assert_eq!(model["profile"], "local");
+    assert_eq!(model["agent_runs"], 2);
+    // The tokens of both rounds and of the judge.
+    assert_eq!(summary["tokens"], agent["loop_tokens"]);
+    assert_eq!(summary["judge_models"], serde_json::json!(["qwen"]));
+    assert_eq!(summary["tool_calls"]["by_tool"]["bash"]["calls"], 1);
+    assert_eq!(summary["failures"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["failures"][0]["kind"], "round");
     let handoff = fs::read_to_string(run_dir.join("handoff-1-1-1.md")).unwrap();
     assert!(
         handoff.contains("The final reply of the round:\nI looked at it."),
@@ -1315,6 +1329,67 @@ fn jobserver_gives_a_failed_job_its_second_attempt() {
         assert_eq!(status["exit_code"], 0, "{policy}");
         assert_eq!(status["run_ids"].as_array().unwrap().len(), 2, "{policy}");
     }
+}
+
+/// A real server stops a job at its `--max-time`, with the process that the
+/// job started.
+#[cfg(unix)]
+#[test]
+fn jobserver_stops_a_job_at_its_time_limit() {
+    let (dir, job) = job_in_temp_dir(
+        "jobserver-max-time",
+        "# Long job\n\n## Step\n\n- actions:\n  - bash ./long.sh\n",
+    );
+    let root_dir = dir.join("root");
+    let root = root_dir.display().to_string();
+    let workdir = dir.display().to_string();
+    let script = dir.join("long.sh");
+    fs::write(&script, "#!/bin/bash\necho $$ > pid\nexec sleep 60\n").unwrap();
+    let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&script, executable).unwrap();
+    let mut submit = vec!["--root", &root, "submit", &job, "--at", "now"];
+    submit.extend(["--workdir", &workdir, "--max-restarts", "0", "--max-time"]);
+
+    let output = run_jobserver(&[&submit[..], &["2"]].concat());
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("expected a positive number and a unit, as in 90s, 20m or 2h"),
+        "{text}"
+    );
+
+    // The script must start before the limit, also on a busy computer.
+    submit.extend(["5s", "--on-failed-job", "retry"]);
+    assert!(run_jobserver(&submit).status.success());
+    let mut server = start_server(&root, &["--poll", "1s"]);
+    let failed = root_dir.join("failed");
+    wait_until("the job is in failed/", || {
+        names(&failed).iter().any(|name| name.ends_with(".md"))
+    });
+    let pid = fs::read_to_string(dir.join("pid")).unwrap();
+    let alive = Command::new("kill")
+        .args(["-0", pid.trim()])
+        .output()
+        .unwrap()
+        .status
+        .success();
+    assert!(!alive, "the process {pid} of the job still runs");
+
+    let output = run_jobserver(&["--root", &root, "list", "--json"]);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entry = &json["failed"][0];
+    assert_eq!(entry["timed_out"], true, "{entry}");
+    assert_eq!(entry["attempt"], 1, "{entry}");
+    let output = run_jobserver(&["--root", &root, "logs", "long-job"]);
+    let log = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        log.contains("time limit of 5s, SIGTERM to the process group"),
+        "{log}"
+    );
+    assert!(log.contains(", timed out"), "{log}");
+    assert!(!log.contains("SIGKILL"), "{log}");
+    run_jobserver(&["--root", &root, "stop"]);
+    server.0.wait().unwrap();
 }
 
 #[cfg(unix)]
@@ -1929,11 +2004,36 @@ fn jobserver_ps_and_logs_show_a_running_job() {
     let (code, _, _) = jobserver(&["logs", "slow-job", "--follow"]);
     assert_eq!(code, Some(0));
 
+    let (code, stdout, _) = jobserver(&["summary", "slow-job", "--json"]);
+    assert_eq!(code, Some(0));
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(json["state"], "done");
+    assert_eq!(json["exit_code"], 0);
+    let run = &json["runs"][0];
+    assert_eq!(run["status"], "succeeded");
+    assert!(run["cpu"]["total_s"].as_f64().unwrap() > 0.0, "{stdout}");
+    assert_eq!(
+        run["tasks"][0]["attempts"][0]["actions"][1]["status"],
+        "succeeded"
+    );
+    // The run wrote the same summary at its end.
+    let file = root_dir
+        .join("runs/slow-job")
+        .join(run["run_id"].as_str().unwrap())
+        .join("summary.json");
+    let written: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert_eq!(written["tasks"], run["tasks"]);
+    let (code, stdout, _) = jobserver(&["summary", "slow-job"]);
+    assert_eq!(code, Some(0));
+    assert!(stdout.starts_with("slow-job  done  wall "), "{stdout}");
+
     for args in [
         &["logs", "nope"][..],
         &["logs", "nope", "--all"],
         &["logs", "nope", "--follow"],
         &["ps", "nope"],
+        &["summary", "nope", "--json"],
     ] {
         let (code, _, stderr) = jobserver(args);
         assert_eq!(code, Some(2), "{args:?}");
@@ -1972,6 +2072,7 @@ fn jobserver_ps_and_logs_fail_on_a_root_that_does_not_read() {
         &["logs", "x"],
         &["logs", "x", "--all"],
         &["logs", "x", "--follow"],
+        &["summary", "x"],
     ] {
         let mut all = vec!["--root", root.as_str()];
         all.extend_from_slice(args);

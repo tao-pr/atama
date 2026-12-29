@@ -2,15 +2,16 @@
 //! that stop (sections 6.1 to 6.4 of the plan), and the recovery of the
 //! jobs in `running/` (section 7).
 //!
-//! The main loop has the steps 1 (reap), 2 (check `running/`), 3 (cancel),
-//! 4 (scan), 5 (start), 6 (cleanup) and 7 (log).
+//! The main loop has the steps 1 (reap), 2 (check `running/`), 3 (cancel, and
+//! then the time limits, [`JobServer::stop_timed_out`]), 4 (scan), 5 (start), 6 (cleanup) and 7 (log).
 //!
 //! A job ends in [`JobServer::end`], for a child of the server, or in
 //! [`JobServer::end_adopted`], for a job of an earlier server.
 //! [`ended_job_states`] gives its ended state: done, failed or cancelled.
 //! A job that failed then goes through [`JobServer::fail`], which applies
 //! `on_failed_job` (section 6.5 of the plan): `failed/`, a retry or a
-//! requeue. A cancelled job never gets a second attempt.
+//! requeue. A cancelled job, and a job that used its `max_time:`, never get a
+//! second attempt.
 
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
@@ -32,6 +33,7 @@ use super::schedule::{At, Schedule};
 use super::status::JobStatus;
 use super::view::{Entry, format_span, read_entry};
 use crate::TIMESTAMP_FORMAT;
+use crate::agent_loop_openai_compat::agent_options::format_duration;
 
 /// The name of the log of the server in the root.
 pub const SERVER_LOG: &str = "jobserver.log";
@@ -45,6 +47,11 @@ const STOP_CHECK: Duration = Duration::from_millis(50);
 /// The longest time that the server waits for its cancelled jobs to end
 /// after a signal, before it stops (section 6.4 of the plan).
 pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
+
+/// The time that a job gets to stop after the `SIGTERM` of its time limit,
+/// before the server sends `SIGKILL`. `atama run` needs a few seconds (see
+/// [`crate::signals`]).
+pub const KILL_WAIT: Duration = Duration::from_secs(30);
 
 /// The ended state of a job, as the folder of that state: cancelled if
 /// `cancelled`, else done if `succeeded`, else failed (section 6.3 of the
@@ -66,6 +73,12 @@ struct RunningJob {
     /// Whether the server sent `SIGTERM` to the job for its `.cancel`
     /// file. The server sends it once.
     signaled: bool,
+    /// `max_time:` of the schedule file at the start or the adoption.
+    max_time: Option<Duration>,
+    /// The time of the `SIGTERM` for the time limit, if the server sent it.
+    timed_out_at: Option<DateTime<FixedOffset>>,
+    /// Whether the server sent `SIGKILL` after [`KILL_WAIT`].
+    killed: bool,
 }
 
 /// The process of a running job.
@@ -244,13 +257,14 @@ impl JobServer {
     }
 
     /// One tick: end the jobs that stopped, check `running/`, cancel the
-    /// jobs with a `.cancel` file, start the due jobs while fewer than
+    /// jobs with a `.cancel` file, stop the jobs over their time limit, start the due jobs while fewer than
     /// `max_jobs_running` jobs run, and clean up once every
     /// [`CLEAN_INTERVAL`].
     pub fn tick(&mut self) {
         self.reap();
         self.check_running();
         self.cancel_requested();
+        self.stop_timed_out();
         self.start_due();
         self.clean_if_due();
     }
@@ -299,6 +313,46 @@ impl JobServer {
                 }
                 Err(error) => self.log(&format!(
                     "{base}: cancel, cannot send SIGTERM to the process group {pid}: {error}"
+                )),
+            }
+        }
+    }
+
+    /// Sends `SIGTERM` once to each running job that used its `max_time:`,
+    /// and `SIGKILL` once if the job still runs after [`KILL_WAIT`]. The job
+    /// goes to `failed/` when it ends. A job with a cancel gets only the
+    /// signal of the cancel, unless its time ended before the cancel.
+    fn stop_timed_out(&mut self) {
+        let now = (self.clock)();
+        let kill_wait = chrono::Duration::from_std(KILL_WAIT).expect("30 seconds fit");
+        let running = self.root.dir(Folder::Running);
+        for index in 0..self.running.len() {
+            let job = &mut self.running[index];
+            let (base, pid) = (job.base.clone(), job.handle.pid());
+            let (signal, sent) = match job.timed_out_at {
+                None if !job.signaled && job.status.used_time(job.max_time, now) => {
+                    job.timed_out_at = Some(now);
+                    job.status.timed_out = true;
+                    let status = job.status.clone();
+                    self.write_status(&base, &status);
+                    ("SIGTERM", self.signaler.terminate_group(pid))
+                }
+                Some(since) if !job.killed && now - since >= kill_wait => {
+                    job.killed = true;
+                    ("SIGKILL", self.signaler.kill_group(pid))
+                }
+                _ => continue,
+            };
+            let max = self.running[index].max_time.unwrap_or_default();
+            let limit = format!("time limit of {}", format_duration(max));
+            match sent {
+                Ok(()) => {
+                    let line = format!("{limit}, {signal} to the process group {pid}");
+                    self.append_log(&base, &running, &line);
+                    self.log(&format!("{base}: {line}"));
+                }
+                Err(error) => self.log(&format!(
+                    "{base}: {limit}, cannot send {signal} to the process group {pid}: {error}"
                 )),
             }
         }
@@ -494,7 +548,7 @@ impl JobServer {
         // 1. Finish a requeue that stopped halfway (section 6.5 of the
         // plan): the server wrote the status file, but did not move the
         // job to `pending/`.
-        if status.ended_at.is_some() && status.ended_at == status.requeued_at {
+        if status.is_requeued() {
             let line = "requeued, the server stopped before the move to pending/";
             if let Err(error) = self.move_requeued(base, line) {
                 self.log_once(
@@ -573,29 +627,41 @@ impl JobServer {
         }
         self.write_status(base, &status);
         self.log(&format!("{base}: adopted, PID {pid}"));
+        let max_time = self.read_schedule(base).max_time;
         self.running.push(RunningJob {
             base: base.to_string(),
             handle: Handle::Adopted(pid),
             status,
             signaled: false,
+            max_time,
+            timed_out_at: None,
+            killed: false,
         });
     }
 
     /// Starts a lost job again, if `ignore_failed_job` is false and the job
-    /// has a restart left. Else, the job goes to `failed/`.
+    /// has a restart and time left. Else, the job goes to `failed/`.
     fn restart(&mut self, base: &str, mut status: JobStatus, pid: Option<u32>) {
         let gone = recover::gone(pid);
         status.pid = pid.or(status.pid);
+        let schedule = self.read_schedule(base);
+        let now = (self.clock)();
+        if status.timed_out || status.used_time(schedule.max_time, now) {
+            status.timed_out = true;
+            status.ended_at = Some(now);
+            let line = format!("not restarted, {gone}, and the job used its time limit");
+            self.finish(base, status, Folder::Failed, &line);
+            return;
+        }
         if self.config.ignore_failed_job {
-            status.ended_at = Some((self.clock)());
+            status.ended_at = Some(now);
             let line = format!("not restarted (--ignore-failed-jobs), {gone}");
             self.finish(base, status, Folder::Failed, &line);
             return;
         }
-        let schedule = self.read_schedule(base);
         let max = schedule.max_restarts;
         if status.starts > max {
-            status.ended_at = Some((self.clock)());
+            status.ended_at = Some(now);
             let line = format!("not restarted, {gone}, and the job used its {max} restarts");
             self.finish(base, status, Folder::Failed, &line);
             return;
@@ -685,6 +751,20 @@ impl JobServer {
         self.blocked.remove(&base);
         let mut status = entry.status.unwrap_or_else(|| JobStatus::new(&base));
         status.id = base.clone();
+        match status.requeued_at.filter(|_| status.is_requeued()) {
+            // The wait after a requeue does not count for `max_time:`.
+            Some(requeued) => {
+                let wait = ((self.clock)() - requeued).num_seconds();
+                status.requeue_wait_s = u64::try_from(wait).unwrap_or(0);
+            }
+            // A job that ended before, and that you moved back to
+            // `pending/`, gets its whole time again.
+            None => {
+                status.started_at = None;
+                status.first_started_at = None;
+                status.requeue_wait_s = 0;
+            }
+        }
         // The scan read the schedule file, and `queue` keeps only the jobs
         // whose schedule file reads.
         let schedule = entry
@@ -713,7 +793,10 @@ impl JobServer {
         if trigger.is_some() {
             status.trigger_at = trigger;
         }
+        // A restart of a job from an older server has only `started_at`.
+        status.first_started_at = status.first_started_at.or(status.started_at).or(Some(now));
         status.started_at = Some(now);
+        status.timed_out = false;
         status.ended_at = None;
         status.exit_code = None;
         status.pid = None;
@@ -745,6 +828,9 @@ impl JobServer {
                     handle: Handle::Child(process),
                     status,
                     signaled: false,
+                    max_time: schedule.max_time,
+                    timed_out_at: None,
+                    killed: false,
                 });
             }
             Err(error) => {
@@ -810,11 +896,16 @@ impl JobServer {
     /// The job goes to `failed/`, unless `on_failed_job` is `retry` or
     /// `requeue`, the job is in its first attempt, and its job file is
     /// still in `running/`. Then it gets its second attempt: `attempt`
-    /// becomes 2 and `starts` 0, so that `max_restarts` counts again. A
-    /// cancelled job never comes here, because `ended_job_states` sends it
-    /// to `cancelled/`.
+    /// becomes 2 and `starts` 0, so that `max_restarts` counts again. A job
+    /// that used its `max_time:` gets no second attempt. A cancelled job
+    /// never comes here, because `ended_job_states` sends it to
+    /// `cancelled/`.
     fn fail(&mut self, base: &str, status: JobStatus, line: &str) {
         let running = self.root.dir(Folder::Running);
+        if status.timed_out {
+            self.finish(base, status, Folder::Failed, &format!("{line}, timed out"));
+            return;
+        }
         if status.attempt >= 2 || !running.join(Kind::Job.file_name(base)).exists() {
             self.finish(base, status, Folder::Failed, line);
             return;
@@ -823,6 +914,12 @@ impl JobServer {
         let policy = schedule.on_failed_job.unwrap_or(self.config.on_failed_job);
         if policy == OnFailedJob::Ignore {
             self.finish(base, status, Folder::Failed, line);
+            return;
+        }
+        // The job failed by itself, but its time is used now.
+        if status.used_time(schedule.max_time, (self.clock)()) {
+            let line = format!("{line}, no second attempt, because the time limit is used");
+            self.finish(base, status, Folder::Failed, &line);
             return;
         }
         let mut second = status.clone();
@@ -894,8 +991,11 @@ impl JobServer {
     /// `folder`, with the end date in its name. If the job file is no
     /// longer in `running/`, the job stays where it is (section 3.7 of the
     /// plan). A job that goes to `cancelled/` gets `cancelled_at` and
-    /// `was: running`, and `, cancelled` at the end of `line`.
+    /// `was: running`, and `, cancelled` at the end of `line`. Only a job
+    /// that goes to `failed/` keeps `timed_out`, because the result of a job
+    /// that ended before the signal, and a cancel, win over the time limit.
     fn finish(&mut self, base: &str, mut status: JobStatus, folder: Folder, line: &str) {
+        status.timed_out &= folder == Folder::Failed;
         let running = self.root.dir(Folder::Running);
         if !running.join(Kind::Job.file_name(base)).exists() {
             self.finish_elsewhere(base, &status, line);

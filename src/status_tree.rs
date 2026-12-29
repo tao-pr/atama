@@ -1,9 +1,9 @@
 //! The tree view of `atama status --tree`.
 //!
 //! [`render`] writes the JSON state of a run (see [`crate::progress`]) as a
-//! tree: the job, then each task, then the actions of a task that runs or
-//! failed, with the progress of their agents. The colors follow the status:
-//! green for succeeded, yellow for running, red for failed, and gray for
+//! tree: the job, then each task, then the actions of a task that runs,
+//! failed or used its time, with the progress of their agents. The colors
+//! follow the status: green for succeeded, yellow for running and time up, red for failed, and gray for
 //! pending, skipped and not run. Without Unicode, the tree uses ASCII
 //! characters only.
 
@@ -83,6 +83,7 @@ pub fn format_count(count: u64) -> String {
 fn symbol(status: &str, unicode: bool) -> (&'static str, &'static str) {
     let (unicode_symbol, ascii_symbol, code) = match status {
         "succeeded" => ("✓", "+", GREEN),
+        "time_up" => ("◷", "~", YELLOW),
         "failed" | "died" | "stopped" | "stale" => ("✗", "x", RED),
         "running" => ("▶", ">", YELLOW),
         "pending" => ("○", "o", GRAY),
@@ -118,6 +119,50 @@ fn elapsed(item: &Value) -> Option<String> {
     item["elapsed_s"].as_i64().map(format_seconds)
 }
 
+/// The time limit of the agent of an action, in seconds. In a long loop,
+/// it is the limit of the whole loop, because the time of the action is the
+/// time of the loop.
+fn time_limit(action: &Value) -> Option<i64> {
+    let agent = &action["agent"];
+    agent["loop_time_limit_s"]
+        .as_i64()
+        .or_else(|| agent["time_limit_s"].as_i64())
+}
+
+/// Whether the action is a `foreach`. Its time limit is for each item, but
+/// its elapsed time is that of all items.
+fn is_foreach(action: &Value) -> bool {
+    action["action"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("foreach "))
+}
+
+/// The elapsed time of `item`, and the time limit of `action` if it has
+/// one, as in `2m05s / 30m00s`.
+fn elapsed_of_limit(item: &Value, action: &Value) -> Option<String> {
+    let used = elapsed(item);
+    match time_limit(action).filter(|_| !is_foreach(action)) {
+        Some(limit) => Some(format!(
+            "{} / {}",
+            used.as_deref().unwrap_or("-"),
+            format_seconds(limit)
+        )),
+        None => used,
+    }
+}
+
+/// A number with its English ending, as in `1st`, `2nd`, `11th` or `23rd`.
+pub fn ordinal(number: u64) -> String {
+    let ending = match (number % 10, number % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{number}{ending}")
+}
+
 /// Writes the state `state` as a tree. `color` turns on ANSI colors, and
 /// `unicode` the Unicode characters.
 pub fn render(state: &Value, color: bool, unicode: bool) -> String {
@@ -149,7 +194,7 @@ pub fn render(state: &Value, color: bool, unicode: bool) -> String {
         };
         let status = task["status"].as_str().unwrap_or("?");
         lines.push(format!("{joint}{}", task_line(task, &next, color, unicode)));
-        if !matches!(status, "running" | "failed") {
+        if !matches!(status, "running" | "failed" | "time_up") {
             continue;
         }
         let actions = task["actions"].as_array().unwrap_or(&empty);
@@ -175,9 +220,17 @@ fn task_line(task: &Value, next: &[&str], color: bool, unicode: bool) -> String 
     let status = task["status"].as_str().unwrap_or("?");
     let (symbol, code) = symbol(status, unicode);
     let mut parts = vec![paint(color, code, &format!("{symbol} {id}"))];
-    parts.extend(elapsed(task));
+    // The time of a task is that of its agent only if the task has one
+    // action and one attempt.
+    parts.extend(match task["actions"].as_array().map(Vec::as_slice) {
+        Some([action]) if task["attempts"].as_u64().unwrap_or(1) <= 1 => {
+            elapsed_of_limit(task, action)
+        }
+        _ => elapsed(task),
+    });
     match status {
         "skipped" => parts.push(paint(color, GRAY, "skipped")),
+        "time_up" => parts.push(paint(color, YELLOW, "time up")),
         "not_run" => parts.push(paint(color, GRAY, "not run")),
         "pending" if next.contains(&id) => parts.push(paint(color, GRAY, "next")),
         _ => {}
@@ -202,7 +255,7 @@ fn action_line(action: &Value, color: bool, unicode: bool) -> String {
         _ => first_line(action["action"].as_str().unwrap_or("?"), MAX_ACTION_CHARS),
     };
     let mut parts = vec![paint(color, code, &format!("{symbol} {text}"))];
-    parts.extend(elapsed(action));
+    parts.extend(elapsed_of_limit(action, action));
     parts.join("  ")
 }
 
@@ -211,8 +264,9 @@ fn action_details(action: &Value, color: bool) -> Vec<String> {
     let mut lines = Vec::new();
     let status = action["status"].as_str().unwrap_or("?");
     let agent = &action["agent"];
-    if agent.is_object() && matches!(status, "running" | "failed") {
-        lines.extend(agent_lines(agent, action["elapsed_s"].as_i64(), color));
+    if agent.is_object() && matches!(status, "running" | "failed" | "time_up") {
+        let item_limit = time_limit(action).filter(|_| is_foreach(action));
+        lines.extend(agent_lines(agent, item_limit, color));
     }
     if let Some(error) = action["error"].as_str() {
         let line = format!("error: {}", first_line(error, MAX_ACTION_CHARS));
@@ -259,7 +313,29 @@ fn context_text(agent: &Value, color: bool) -> Option<String> {
     })
 }
 
-fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> {
+/// The names of the last tool calls, one on each line, with their numbers.
+/// The first line is `...` if there are calls before them.
+fn tool_lines(agent: &Value) -> Vec<String> {
+    let names: Vec<&str> = agent["recent_tools"]
+        .as_array()
+        .map(|names| names.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let calls = agent["tool_calls"].as_u64().unwrap_or(0);
+    let hidden = calls.saturating_sub(names.len() as u64);
+    let mut lines = Vec::new();
+    if hidden > 0 && !names.is_empty() {
+        lines.push("  ...".to_string());
+    }
+    for (number, name) in (hidden + 1..).zip(names) {
+        let name = first_line(name, MAX_ACTION_CHARS);
+        lines.push(format!("  {} {name}", ordinal(number)));
+    }
+    lines
+}
+
+/// The lines of an agent. `item_limit` is the time limit of each item of a
+/// `foreach`, in seconds.
+fn agent_lines(agent: &Value, item_limit: Option<i64>, color: bool) -> Vec<String> {
     let number = |key: &str| agent[key].as_u64();
     let plain = |n: u64| n.to_string();
     let mut first = Vec::new();
@@ -276,16 +352,11 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
     if let Some(stalls) = number("stalls").filter(|n| *n > 0) {
         first.push(format!("stalls {stalls}"));
     }
-    // In a long loop, the time of the action is the time of the loop.
-    if let Some(limit) = number("loop_time_limit_s").or_else(|| number("time_limit_s")) {
-        let used = elapsed.map_or_else(|| "-".to_string(), format_seconds);
-        first.push(format!("time {used}/{}", format_seconds(limit as i64)));
+    if let Some(limit) = item_limit {
+        first.push(format!("time limit {} per item", format_seconds(limit)));
     }
     if let Some(calls) = number("tool_calls").filter(|n| *n > 0) {
-        match agent["last_tool"].as_str() {
-            Some(tool) => first.push(format!("tools {calls} (last: {tool})")),
-            None => first.push(format!("tools {calls}")),
-        }
+        first.push(format!("tools {calls}"));
     }
 
     let mut second = Vec::new();
@@ -302,11 +373,14 @@ fn agent_lines(agent: &Value, elapsed: Option<i64>, color: bool) -> Vec<String> 
         second.push(format!("loop tokens {}", format_count(tokens)));
     }
 
-    let mut lines: Vec<String> = [first, second]
-        .into_iter()
-        .filter(|parts| !parts.is_empty())
-        .map(|parts| parts.join("  "))
-        .collect();
+    let mut lines = Vec::new();
+    if !first.is_empty() {
+        lines.push(first.join("  "));
+    }
+    lines.extend(tool_lines(agent));
+    if !second.is_empty() {
+        lines.push(second.join("  "));
+    }
     if let Some(check) = agent["last_check"].as_str() {
         lines.push(format!("last check: {check}"));
     }

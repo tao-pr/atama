@@ -31,6 +31,8 @@ The default executable is `src/main.rs`, and the default library is
 - `ACTIONS.md` describes each action, its options, and the loop and budget blocks.
 - `TOOLS.md` lists each local tool and each native tool of Claude. Update it when you add or change a tool.
 - `JOBSERVER.md` describes the job server. `README.md` has only a short part and the list of commands.
+- `JOBSERVER.md` and `skills/atama-jobserver/references/summary-json.md` list each field of `summary --json`. A test in `tests/jobserver_summary.rs` fails if a field is not in both.
+- `skills/atama-jobserver/` is the skill for agents that use the job server. Update it when you change a `jobserver` command.
 - `MODEL_PROFILE.md` describes each setting of a model profile. Update it when you add or change a setting.
 
 ## Functionalities
@@ -143,12 +145,17 @@ agent on the same line, for the log and the `--dry-run` summary.
   - The profile `src/actor/bash_sandbox.sb` denies the network, `sudo`, `su`, `login`, and files outside the working directory, except the system directories that programs need.
   - `run_bash_sandbox` sets `PATH` to `SANDBOX_PATH`, and stops if the user is root.
 - `ApiCall` (`api_call <verb> <url> ...`) sends an HTTP request. The output is the response body.
-- `DownloadFromUrl` (`download <url> ...`) saves a file. The output is the file path.
+- `DownloadFromUrl` (`download [url] ...`) saves a file with `src/download.rs`. The output is the file path.
+  - `create_new` in `src/download.rs` never replaces a file and never follows a link. It adds a number to the name, also for two processes at the same time. `overwrite=true` writes a part file and renames it.
+  - `public_only=true` uses `GuardedResolver`. `ureq` calls it for each connection, also after a redirect, and connects only to the addresses that it returns.
+  - `Resolver` of `ureq` is not a stable interface, so an update of `ureq` can break the build. Run `tests/download.rs` after an update.
+  - A new type for `allow_mime=` goes into `EXTENSIONS`.
 - `AgentTool` (`agent:<type>`) runs a `coder`, `summarizer` or `autonomous` agent. The output is the final reply of the model.
 - `ClaudeAgent` (`agent:claude-agent`) runs a Claude Managed Agent with `ClaudeAgentRun`. The parser sets its profile, its schema block, its ```` ```claude-env:<name> ```` block and its `default_name`, `atama-<job>-<task>-<n>` (`Place::agent_name` in `src/parser.rs`).
 - `TavilySearch` (`tavily_search ...`) and `WebSearch` (`websearch topic=...`) search the web. The output is the response JSON, unchanged (see "Tavily client").
-- `ForEach` (`foreach <action>`) runs the inner actor once for each input line that is not blank, with the line as the input (`for_each`).
+- `ForEach` (`foreach [options] <action>`) runs the inner actor once for each input line that is not blank, with the line as the input (`for_each`).
   - The output is the outputs of all runs, in order, each one ending with a newline. It stops at the first run that fails.
+  - With `max_items=`, only the first lines run. With `on_error=continue`, it does not stop, and the output is one JSON line for each item (`ForEachOptions`).
   - `parse_action` in `src/parser.rs` also gives the profile to an agent inside it.
 - `ReadFile` (`read_file [path]`) outputs the content of a text file, unchanged. Without a path, the trimmed input is the path, and an input with more than one line fails.
 - `ListFiles` (`list_files [dir=<path>] [pattern=<glob>]`) lists the matching files of one directory, one path per line, sorted, without subdirectories.
@@ -192,7 +199,7 @@ runs have one iteration.
 | --- | --- |
 | All | `model=<profile>` (required), `task=`, `max_steps=`, `token_budget=`, `thinking=`, `output_schema=`, `loop=`, and the options of "Context compaction" |
 | `summarizer` | `expertise=`, `max_output=` |
-| `autonomous` | `success_check=`, `success=`, `max_iterations=`, `max_time=`, `guardrails=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=` |
+| `autonomous` | `success_check=`, `success=`, `max_iterations=`, `max_time=`, `guardrails=`, `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=` |
 | `coder`, `autonomous` | `autonomy=`, `on_ask=` (see "Approval of the tool calls") |
 
 An agent fails on the options of another type (`only_for`). The options are
@@ -351,9 +358,31 @@ At the deadline, `actor::run_process` kills the whole process group of the
 command with `SIGKILL`, child processes included. It fails with "`<cmd>` stopped
 after <n>s, because the time limit of the run is used".
 
+`run_with` also gives the deadline to the clients of the model and of the judge
+with `ChatClient::set_deadline_time`. `OpenAiClient` then limits each request to
+the time that is left, and closes the connection at the deadline. The judge of a
+long loop and the judge of a Claude agent get their deadline in the same way.
+
+If a model request fails, `AgentToolLoop::request_failed` looks at the time. If
+the time is used, the run ends as in `stop`, else it fails with the error. A
+success check or a guard that ends after the deadline also ends the run with
+`stop`, not as a failed iteration or a violation.
+
+At the end of the time, `AgentToolLoop::stop` returns the best output as `Ok`
+and calls `ActionProgress::mark_time_up`. `ActionProgress` keeps this mark also
+without a run directory, and the executor reads it for `TaskStatus::TimeUp`
+(`time_up`). `TaskStatus::is_success` is true for it, so hooks and `begin_if`
+see a success.
+
+- `RunBudget::time_warning` says when the model gets `time_warning_text`: at `TIME_WARNING` (10 minutes) before the end, or at half of a shorter limit.
+- After a compaction, the loop sends the warning again.
+- The last iteration after the warning also ends with `time_up`.
+- In a long loop (`RoundLimits::in_loop`), `stop` gives the error, so the round fails.
+
 The debug headers name the iteration, as in `iteration 2 step 3`, if a run has
 more than one. With a time limit, the request header shows the used time, as in
-`41s of 30m`. Tests are in `tests/autonomous.rs` and `tests/timeout.rs`.
+`41s of 30m`. Tests are in `tests/autonomous.rs`,
+`tests/timeout.rs` and `tests/request_deadline.rs`.
 
 ### Judges of the `autonomous` agent
 
@@ -450,6 +479,33 @@ Limits of the protection:
 
 Tests are in `tests/protect.rs`.
 
+### Sandbox
+
+`sandbox=workdir` keeps the tools of an `autonomous` agent in the working
+directory (`src/sandbox.rs`). It is an option of the action, not of a budget
+block. `run_loop_with_env` makes a `Sandbox` with `Sandbox::new`, and `run_with`
+gives it to each tool with `Tool::set_sandbox` and adds
+`Sandbox::instruction` to the system prompt.
+
+- `read_file` and `list_files` call `Sandbox::check_read`, and `write_file` calls `Sandbox::check_write`, which also refuses `.atama/`. Both use `protect::real_path`, which follows a symbolic link also if its target does not exist yet.
+- `bash` and `CommandCheck` use `Sandbox::run`. It runs `sandbox-exec` with `Sandbox::profile` and a new environment, without the variables of Atama.
+- `Sandbox::profile` is `SANDBOX_PROFILE` of `bash-sandbox`, then `Protect::deny_rules` for `.atama/` and for `protect=`. In a profile, the last rule that matches decides, so the deny rules must come last.
+- `COMMAND_HINT` and `CHECK_HINT` tell the model about the sandbox after a failed command. Atama cannot know the cause of the failure, so the text says "if".
+
+`run_looped` gives a `Sandbox` to the `LongLoop` too. Its `success_check:` then
+runs in the sandbox, and it uses `file_fingerprint`, because git can run a
+program from a `.git/config` that the agent wrote.
+
+The actions `read_file`, `write_file` and `download` use `check_read` and
+`check_write` too, if they have `sandbox=workdir`. They run in Atama itself,
+so without the option they follow a link that an agent made.
+
+A new tool that uses files or runs commands must implement `set_sandbox`, and
+`Limited` and `Approval` pass it on. A new command that Atama runs in the
+working directory of a sandboxed agent must also use `Sandbox::run`.
+
+Tests are in `tests/sandbox.rs`.
+
 ### Context compaction
 
 `context::ContextPolicy` (`AgentConfig::context`, `AgentToolLoop::context`)
@@ -509,14 +565,16 @@ params (`BudgetBlock::params`) and its `tools:` as `ToolLimits`. A list of text
 becomes one value with a `- <item>` line for each item.
 
 `BLOCK_KEYS` are the keys that a block can set, besides `tools`. `ACTION_KEYS`
-(`task`, `protect` and `guardrails`) change with each action, so `parse_block`
+(`task`, `protect`, `sandbox` and `guardrails`) change with each action, so `parse_block`
 fails on them.
 
 - `parse_action` uses `budget_block::resolve` to put the block of `budget=<name>` into `Actor::AgentTool::budget_block`.
 - `run_loop_with_env` reads `BudgetBlock::merge`: the options of the block, then those of the action, so an option of the action wins.
 - `BudgetBlock::make_tools` makes the tools of `tools:`, each in a `Limited`, and they replace the default tools.
+- `max_total_calls=` of a tool becomes a `TotalCalls` (`src/tools/limited.rs`), a limit with a shared counter. The clones of the block in the actions use the same counter, which starts at 0 each time `parse_job` reads the job.
 
-Tests are in `tests/budget_block.rs`.
+Tests are in `tests/budget_block.rs`, and `tests/budget_total.rs` runs a whole
+job with `max_total_calls=`.
 
 ### Token budget
 
@@ -791,6 +849,17 @@ All of it is under one lock, because the signal watcher thread calls
 After the job ended, a report changes nothing. A failed write prints one
 warning, and the job goes on.
 
+### Summary of a run
+
+`src/run_summary.rs` makes the summary of a run (`summarize`) from its state and
+its events. `Progress::end` writes it to `summary.json` with `run_summary::write`.
+
+- `AgentUsage` (`ActionState::usage`) has the model ID, the tokens, the cost and the calls of each tool. It goes on over the rounds of a loop and the items of a `foreach`, but `AgentState` starts again.
+- `ActionState::change_agent` adds each increase of `AgentState::tokens` to the usage. An agent calls `ActionProgress::agent_run_started` first, which sets the tokens to 0.
+- `tool_called`, `tool_failed` and `tool_denied` of `ActionProgress` count the calls.
+- `Progress::record_attempt` writes an `attempt_record` event before a retry or a restart clears the actions of a task. So the summary has all attempts, and `state.json` stays small.
+- `Totals` adds up the actions. `cpu_json` reads the CPU time with `getrusage`.
+
 ### Reading the state
 
 `progress::read_state` reads the state for `atama status`:
@@ -802,10 +871,12 @@ warning, and the job goes on.
 job. No run is 2. `progress::list_line` makes a line of `--list`.
 
 `src/status_tree.rs` writes a state for `--tree` (`status_tree::render`). It
-shows the actions of a running or failed task, and the agent lines of a running
-or failed action.
+shows the actions and the agent lines of a task that runs, failed or used its
+time.
 
 - It colors by status with `printer::paint`, and shows the context in yellow at `CONTEXT_WARNING` (80%).
+- `elapsed_of_limit` adds the time limit of the agent to the time of its action, and of its task with one action and one attempt. The limit of a `foreach` is for each item, so `agent_lines` shows it.
+- `tool_lines` lists `AgentState::recent_tools`, which keeps the last `MAX_RECENT_TOOLS` (10) names, and numbers them from `tool_calls`.
 - `status_tree::unicode_allowed` reads `LC_ALL`, `LC_CTYPE` and `LANG`. Without UTF-8, the tree uses ASCII.
 - `--watch` prints again every `--interval` seconds until the status is not `running`, and clears the screen only on a terminal.
 
@@ -813,6 +884,7 @@ or failed action.
 
 - `tests/progress.rs` tests the module and the reports of the executor, with a fake clock (`Progress::start_with`).
 - `tests/agent_progress.rs` tests the reports of the OpenAI compatible loop, and `tests/claude_agent.rs` those of `ClaudeAgentRun`.
+- `tests/run_summary.rs` tests the summary of a run.
 - `tests/status_tree.rs` tests the tree, and `tests/cli.rs` the subcommands.
 
 Each test that runs `atama` sets `ATAMA_STATE_DIR` to a temporary directory, so
@@ -843,8 +915,8 @@ the job file is the state of the job.
 - `write_new` never replaces a file. `write_atomic` writes a `.tmp` file and renames it.
 
 `schedule.rs` has `Schedule` and `At`. `Schedule::parse` reads the
-`<key>: <value>` lines `at`, `workdir`, `max_restarts`, `on_failed_job` and
-`args`, and `Schedule::to_text` writes them. `args:` uses `split_quoted` of
+`<key>: <value>` lines `at`, `workdir`, `max_restarts`, `max_time`,
+`on_failed_job` and `args`, and `Schedule::to_text` writes them. `args:` uses `split_quoted` of
 `src/parser.rs`.
 
 `status.rs` has `JobStatus`, the status file `<id>.status.json`. A missing field
@@ -877,7 +949,7 @@ plus the signal for a process that a signal stopped.
 - The `Processes` trait has `alive` and `command`, and `SystemProcesses` runs `ps -o command= -p <pid>`.
 - `newest_run` reads the newest `state.json` in `runs/<id>/`. It skips a run that started before the job, because it belongs to an earlier job with the same ID.
 - `examine` gives a `Found`: `Adopt` if the process exists, its command line names `running/<id>.md`, and the run names no other PID. Else `Succeeded` or `Lost`.
-- The `Signaler` trait (`terminate_group`) and `SystemSignaler` send `SIGTERM` to the process group `-<pid>`. It refuses PID 0 and 1, because `kill(-1)` reaches each process of the user, and the sample root has jobs with PID 1.
+- The `Signaler` trait (`terminate_group` and `kill_group`) and `SystemSignaler` send `SIGTERM` or `SIGKILL` to the process group `-<pid>`. It refuses PID 0 and 1, because `kill(-1)` reaches each process of the user, and the sample root has jobs with PID 1.
 
 ### The main loop
 
@@ -887,7 +959,7 @@ plus the signal for a process that a signal stopped.
 
 1. `reap` the jobs that ended. It finds all of them first and then ends them, so that a job that a retry starts again is not asked in the same tick.
 2. `check_running`. It moves each file to the folder of its job file between `pending/` and `running/` (`follow`), and calls `recover` for each job file in `running/` that the server does not know.
-3. `cancel_requested` (see "Cancel").
+3. `cancel_requested` (see "Cancel"), and then `stop_timed_out` (see "Time limit of a job").
 4. `start_due`: start the due jobs of `pending/` while fewer than `max_jobs_running` run.
 5. At the first tick and then every `CLEAN_INTERVAL` (one hour of the server clock), `clean`.
 
@@ -941,6 +1013,20 @@ left `running/`. Else `attempt` becomes 2 and `starts` 0:
 Diagram 7 of `plans/job-server-queue-diagrams.html` and
 `docs/images/jobserver-job-end.svg` draw this path.
 
+### Time limit of a job
+
+`max_time:` of the schedule file becomes `Schedule::max_time`, and a
+`RunningJob` keeps it from its start or its adoption. `JobStatus::used_time`
+compares it with the time since `first_started_at`, without `requeue_wait_s`.
+
+- `launch` sets `first_started_at` only once, so a restart and a second attempt keep it.
+- `start` sets `requeue_wait_s` for a requeued job (`JobStatus::is_requeued`). For each other pending job, it starts the time again.
+- `stop_timed_out` sets `timed_out`, writes the status file, and sends `SIGTERM`. After `KILL_WAIT` (30 seconds), it sends `SIGKILL`.
+- `fail` and `restart` send a job that used its time to `failed/`. `finish` keeps `timed_out` only for `failed/`, so a success and a cancel win.
+
+The time of the `SIGTERM` is only in memory. A new server that adopts the job
+sends `SIGTERM` again, and waits again for `KILL_WAIT`.
+
 ### Cancel
 
 `cancel.rs` has `cancel` for `atama jobserver cancel <id> [--no-wait]`. It makes
@@ -991,6 +1077,9 @@ writes the job file with `write_new`, and writes the schedule file last.
 - `current_run` reads the newest run in `runs/<id>/` with `progress::read_state`, and skips a run that started before `started_at` of the status file.
 - `current` gives the running task and its running action. An agent action shows its profile and the first of its round, step, iteration and turn.
 
+`summary.rs` has `collect` and `render` for `summary`. It adds up the runs of
+`run_ids`, and for a running job also the runs of its PID (`current_runs`).
+
 `logs.rs` has `find`, `print`, `list`, `tail` and `follow` for `logs`. `find`
 looks in `running/`, then `pending/`, then the ended folders, the newest first.
 
@@ -1012,11 +1101,11 @@ looks in `running/`, then `pending/`, then the ended folders, the newest first.
 ### Subcommands
 
 `main` has `Command::Jobserver` with `JobserverCommand::Start`, `Stop`,
-`Submit`, `List`, `Ps`, `Logs` and `Cancel`. `start` makes the root absolute
+`Submit`, `List`, `Ps`, `Logs`, `Summary` and `Cancel`. `start` makes the root absolute
 first, because a job runs in its `workdir` and must find its job file and its
 state directory.
 
-`ps <id>` and `logs <id>` exit with 2 if no job has the ID. `ps <id>` gives 1
+`ps <id>`, `logs <id>` and `summary <id>` exit with 2 if no job has the ID. `ps <id>` gives 1
 for a job that does not run. `logs --follow` gives 0 for a job that ends in
 `done/`, else 1.
 
@@ -1032,9 +1121,10 @@ The builder methods `clock`, `echo`, `JobServer::signaler` and
 
 - `tests/jobserver.rs` runs the loop with the fakes, and `ProcessLauncher` with the `atama` binary of the build.
 - `tests/jobserver_recover.rs` tests the recovery, `tests/jobserver_failed.rs` tests `on_failed_job`, and `tests/jobserver_cancel.rs` tests the cancel.
+- `tests/jobserver_timeout.rs` tests the time limit of a job.
 - `tests/jobserver_logs.rs` runs `follow` with a fake sleep that moves the job.
 - `tests/jobserver_clean.rs` makes directories read-only to test the errors, and skips that test as the root user.
-- The other modules have `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`, `tests/jobserver_status.rs`, `tests/jobserver_submit.rs`, `tests/jobserver_view.rs`, `tests/jobserver_config.rs`, `tests/jobserver_lock.rs` and `tests/jobserver_ps.rs`.
+- The other modules have `tests/jobserver_root.rs`, `tests/jobserver_schedule.rs`, `tests/jobserver_status.rs`, `tests/jobserver_submit.rs`, `tests/jobserver_view.rs`, `tests/jobserver_config.rs`, `tests/jobserver_lock.rs`, `tests/jobserver_ps.rs` and `tests/jobserver_summary.rs`.
 
 `tests/cli.rs` tests the subcommands with a real server:
 
@@ -1091,7 +1181,8 @@ from the `TAVILY_API_KEY` environment variable, and goes out as a bearer token.
 
 - `SearchConfig::from_params` reads the options and the query of an action.
 - `SearchConfig::request_body` makes the JSON body, with only the options that are set.
-- `SearchConfig::search` sends the request and returns the response body unchanged.
+- `SearchConfig::search` sends the request and returns the response body unchanged. It fails after `SEARCH_TIME_LIMIT` (30 seconds).
+- `SearchConfig::search_within` does the same with another time limit. The `web_search` tool uses it to stop at the deadline of the run.
 
 Three callers use it:
 

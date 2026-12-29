@@ -17,9 +17,9 @@ pub const TOOL_NAMES: [&str; 5] = [
 pub fn tool_by_name(name: &str) -> Option<Box<dyn Tool>> {
     let tool: Box<dyn Tool> = match name {
         "bash" => Box::new(Bash::default()),
-        "read_file" => Box::new(ReadFile),
+        "read_file" => Box::new(ReadFile::default()),
         "write_file" => Box::new(WriteFile::default()),
-        "list_files" => Box::new(ListFiles),
+        "list_files" => Box::new(ListFiles::default()),
         "web_search" => Box::new(WebSearch::default()),
         _ => return None,
     };

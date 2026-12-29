@@ -3,8 +3,9 @@
 use serde_json::json;
 
 use atama::Passer;
-use atama::actor::{Actor, AgentType, ApiVerb, Auth};
+use atama::actor::{Actor, AgentType, ApiVerb, Auth, ForEachOptions};
 use atama::agent_loop_openai_compat::agent_options::AgentConfig;
+use atama::download::DownloadOptions;
 use atama::profile::ModelProfile;
 use atama::schema::OutputSchema;
 use atama::tavily::DEFAULT_BASE_URL;
@@ -102,10 +103,11 @@ fn api_call(verb: ApiVerb, url: &str, payload: Option<&str>, input_file: Option<
 
 fn download(url: &str, mime: Option<&str>, output_dir: Option<&str>) -> Actor {
     Actor::DownloadFromUrl {
-        url: url.into(),
+        url: Some(url.into()),
         auth: None,
         mime: mime.map(Into::into),
         output_dir: output_dir.map(Into::into),
+        options: DownloadOptions::default(),
     }
 }
 
@@ -416,14 +418,17 @@ fn parses_foreach_actions() {
     let actor: Actor = "foreach  bash wc -c".parse().unwrap();
     assert_eq!(
         actor,
-        Actor::ForEach(Box::new(Actor::BashScript {
-            cmd: "wc".into(),
-            params: vec!["-c".into()],
-        }))
+        Actor::ForEach(
+            Box::new(Actor::BashScript {
+                cmd: "wc".into(),
+                params: vec!["-c".into()],
+            }),
+            ForEachOptions::default()
+        )
     );
     let actor: Actor = "foreach websearch topic=\"rust  news\"".parse().unwrap();
     assert!(
-        matches!(&actor, Actor::ForEach(inner) if matches!(**inner, Actor::WebSearch(_))),
+        matches!(&actor, Actor::ForEach(inner, _) if matches!(**inner, Actor::WebSearch(_))),
         "{actor:?}"
     );
 
@@ -461,7 +466,7 @@ fn gives_the_agent_of_a_foreach_action_its_profile() {
          # Job\n## A\n- actions:\n  - foreach agent:summarizer\n    - model=p\n",
     )
     .expect("job should parse");
-    let Actor::ForEach(inner) = &job.tasks[0].actions[0] else {
+    let Actor::ForEach(inner, _) = &job.tasks[0].actions[0] else {
         panic!("expected a foreach action");
     };
     assert!(
@@ -496,7 +501,7 @@ fn auto_model_research_job_writes_the_models_of_each_provider_to_a_file() {
     );
     for (task, schema) in [(2, "search_query"), (4, "models")] {
         let action = &job.tasks[task].actions[usize::from(task == 4)];
-        let Actor::ForEach(inner) = action else {
+        let Actor::ForEach(inner, _) = action else {
             panic!("expected foreach, got {action:?}");
         };
         let Actor::AgentTool {
@@ -561,7 +566,7 @@ fn auto_model_research_job_writes_the_models_of_each_provider_to_a_file() {
     let schemas: Vec<String> = [5, 11]
         .iter()
         .map(|&index| match &job.tasks[5].actions[index] {
-            Actor::ForEach(inner) => match inner.as_ref() {
+            Actor::ForEach(inner, _) => match inner.as_ref() {
                 Actor::AgentTool {
                     profile,
                     output_schema,
@@ -738,7 +743,38 @@ fn rejects_invalid_actions() {
             "api_call GET https://x.test payload=a payload=b",
             "duplicate option `payload`",
         ),
-        ("download", "`download` needs a URL"),
+        ("download payload=a", "unknown option `payload`"),
+        ("download auth=bearer:t", "needs a URL in the job file"),
+        ("download sandbox=workdir", "needs `output_dir=`"),
+        (
+            "download output_dir=out sandbox=home",
+            "`sandbox=home` is not `workdir`",
+        ),
+        ("download max_mb=0", "`max_mb=0` is not a positive number"),
+        ("download timeout=5", "`timeout=5` is not a duration"),
+        (
+            "download overwrite=yes",
+            "`overwrite=yes` is not `true` or `false`",
+        ),
+        (
+            "download allow_mime=application/octet-stream",
+            "does not know the type `application/octet-stream`",
+        ),
+        (
+            "foreach max_items=0 mock",
+            "`max_items=0` is not a positive number",
+        ),
+        (
+            "foreach on_error=skip mock",
+            "`on_error=skip` is not `stop` or `continue`",
+        ),
+        ("foreach max_items=1 max_items=2 mock", "is set twice"),
+        ("foreach max_items=1", "`foreach` needs an action"),
+        (
+            "read_file a.txt sandbox=no",
+            "`sandbox=no` is not `workdir`",
+        ),
+        ("write_file sandbox=workdir", "`write_file` needs a path"),
         (
             "api_call GET https://x.test auth=bearer:",
             "unsupported auth",
@@ -940,10 +976,11 @@ fn parses_bearer_auth_option() {
     assert_eq!(
         actor,
         Actor::DownloadFromUrl {
-            url: "https://x.test/a.txt".into(),
+            url: Some("https://x.test/a.txt".into()),
             auth: bearer("a:b"),
             mime: None,
             output_dir: None,
+            options: DownloadOptions::default(),
         }
     );
 }
@@ -995,7 +1032,7 @@ fn sample_agents_job_searches_and_then_summarizes() {
     let agents: Vec<(AgentType, &Vec<String>, &Option<ModelProfile>)> = actions
         .iter()
         .filter_map(|actor| match actor {
-            Actor::ForEach(inner) => match inner.as_ref() {
+            Actor::ForEach(inner, _) => match inner.as_ref() {
                 Actor::AgentTool {
                     agent,
                     params,
@@ -1135,7 +1172,7 @@ const ARTICLE_BLOCK: &str =
 fn first_output_schema(job: &atama::Job) -> Option<OutputSchema> {
     match &job.tasks[0].actions[0] {
         Actor::AgentTool { output_schema, .. } => output_schema.clone(),
-        Actor::ForEach(inner) => match inner.as_ref() {
+        Actor::ForEach(inner, _) => match inner.as_ref() {
             Actor::AgentTool { output_schema, .. } => output_schema.clone(),
             other => panic!("expected an agent, got {other:?}"),
         },
@@ -1328,7 +1365,7 @@ fn sample_structured_output_job_extracts_one_json_object_for_each_city() {
     );
 
     // The summarizer runs once for each city, with the schema block.
-    let Actor::ForEach(inner) = &task("Extract temperatures").actions[0] else {
+    let Actor::ForEach(inner, _) = &task("Extract temperatures").actions[0] else {
         panic!("expected a foreach action");
     };
     let Actor::AgentTool {
@@ -1443,7 +1480,8 @@ fn parses_read_file_actions() {
         assert_eq!(
             actor,
             Actor::ReadFile {
-                path: path.map(Into::into)
+                path: path.map(Into::into),
+                sandbox: false,
             },
             "{statement}"
         );
@@ -1451,7 +1489,13 @@ fn parses_read_file_actions() {
     let actor: Actor = "foreach read_file".parse().unwrap();
     assert_eq!(
         actor,
-        Actor::ForEach(Box::new(Actor::ReadFile { path: None }))
+        Actor::ForEach(
+            Box::new(Actor::ReadFile {
+                path: None,
+                sandbox: false
+            }),
+            ForEachOptions::default()
+        )
     );
     for statement in ["read_file a.txt b.txt", "read_file my notes.txt"] {
         assert_eq!(
@@ -1478,7 +1522,10 @@ fn parses_write_file_actions() {
     ] {
         assert_eq!(
             statement.parse::<Actor>(),
-            Ok(Actor::WriteFile { path: path.into() }),
+            Ok(Actor::WriteFile {
+                path: path.into(),
+                sandbox: false
+            }),
             "{statement}"
         );
     }
@@ -1518,7 +1565,8 @@ fn sample_coder_job_writes_code_in_parallel_and_explains_it() {
     assert_eq!(
         task("Read task").actions,
         [Actor::ReadFile {
-            path: Some("./jobs/tasks/coding_task.md".into())
+            path: Some("./jobs/tasks/coding_task.md".into()),
+            sandbox: false,
         }]
     );
     // The task file is in the repository.
@@ -1580,7 +1628,8 @@ fn sample_coder_job_writes_code_in_parallel_and_explains_it() {
         assert_eq!(
             *read,
             Actor::ReadFile {
-                path: Some(format!("./output/coder/solution-{model}.py"))
+                path: Some(format!("./output/coder/solution-{model}.py")),
+                sandbox: false,
             }
         );
         let Actor::AgentTool {
@@ -1595,7 +1644,8 @@ fn sample_coder_job_writes_code_in_parallel_and_explains_it() {
         assert_eq!(
             *save,
             Actor::WriteFile {
-                path: format!("./output/coder/explanation-{model}.txt")
+                path: format!("./output/coder/explanation-{model}.txt"),
+                sandbox: false,
             }
         );
     }
@@ -1824,7 +1874,7 @@ fn rejects_invalid_budget_blocks_and_agent_options() {
             "unknown option `max_step`, expected `model=`, `max_steps=`, `token_budget=`, \
              `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, `expertise=`, `max_output=`, \
              `max_iterations=`, `max_time=`, `success_check=`, `guardrails=`, `success=`, \
-             `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, \
+             `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=`, \
              `autonomy=`, `on_ask=`",
         ),
     ];
@@ -2002,7 +2052,7 @@ fn reads_the_options_of_an_agent_action_from_a_list() {
             "task=Read the input. Write a summary.",
         ]
     );
-    let Actor::ForEach(inner) = &actions[1] else {
+    let Actor::ForEach(inner, _) = &actions[1] else {
         panic!("expected a foreach action, got {:?}", actions[1]);
     };
     assert!(

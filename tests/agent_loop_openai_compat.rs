@@ -312,17 +312,20 @@ fn file_tools_write_read_and_list_files() {
         .call(&json!({"path": path, "content": "héllo"}))
         .unwrap();
     assert_eq!(result, format!("wrote 5 characters to `{path}`"));
-    assert_eq!(ReadFile.call(&json!({"path": path})).unwrap(), "héllo");
+    assert_eq!(
+        ReadFile::default().call(&json!({"path": path})).unwrap(),
+        "héllo"
+    );
 
     std::fs::write(dir.join("sub/b.md"), "x").unwrap();
     let sub = dir.join("sub");
     let sub = sub.to_str().unwrap();
     assert_eq!(
-        ListFiles.call(&json!({"dir": sub})).unwrap(),
+        ListFiles::default().call(&json!({"dir": sub})).unwrap(),
         format!("{sub}/a.txt\n{sub}/b.md\n")
     );
     assert_eq!(
-        ListFiles
+        ListFiles::default()
             .call(&json!({"dir": sub, "pattern": "*.md"}))
             .unwrap(),
         format!("{sub}/b.md\n")
@@ -333,7 +336,7 @@ fn file_tools_write_read_and_list_files() {
 fn file_tools_fail_on_missing_or_wrong_arguments() {
     let cases: [(Box<dyn Tool>, Value, &str); 5] = [
         (
-            Box::new(ReadFile),
+            Box::new(ReadFile::default()),
             json!({}),
             "missing string argument `path`",
         ),
@@ -348,12 +351,12 @@ fn file_tools_fail_on_missing_or_wrong_arguments() {
             "missing string argument `content`",
         ),
         (
-            Box::new(ListFiles),
+            Box::new(ListFiles::default()),
             json!({"pattern": "*"}),
             "missing string argument `dir`",
         ),
         (
-            Box::new(ListFiles),
+            Box::new(ListFiles::default()),
             json!({"dir": ".", "pattern": 1}),
             "missing string argument `pattern`",
         ),
@@ -367,7 +370,7 @@ fn file_tools_fail_on_missing_or_wrong_arguments() {
 fn read_file_fails_on_a_missing_file() {
     let dir = fresh_dir("agent_read_missing");
     let path = dir.join("none.txt");
-    let err = ReadFile
+    let err = ReadFile::default()
         .call(&json!({"path": path.to_str().unwrap()}))
         .unwrap_err();
     assert!(err.contains("none.txt"), "{err}");
@@ -1125,9 +1128,14 @@ fn run_loop_sends_the_judge_requests_to_the_judge_model() {
         context_window: None,
     };
     let env = |name: &str| (name == "JUDGE_KEY").then(|| "judge-secret".to_string());
+    let dir = std::env::temp_dir().join(format!("atama-loop-judge-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let job = atama::parse_job("# Job\n## A\n- actions:\n  - mock\n").unwrap();
+    let progress = atama::Progress::start(&dir, &job, "job.md", 20).unwrap();
     let mut out = Vec::new();
     let output = AgentToolLoop::new(AgentType::Autonomous)
         .judge_profile(Some(judge.clone()))
+        .progress(progress.action(0, 0))
         .debug(&mut out)
         .run_loop_with_env(
             &params(&[
@@ -1142,6 +1150,13 @@ fn run_loop_sends_the_judge_requests_to_the_judge_model() {
         )
         .unwrap();
     assert_eq!(output, "done");
+    progress.flush();
+    let state = std::fs::read_to_string(progress.dir().unwrap().join("state.json")).unwrap();
+    let state: Value = serde_json::from_str(&state).unwrap();
+    let usage = &state["tasks"][0]["actions"][0]["usage"];
+    assert_eq!(usage["model"], "model-1");
+    assert_eq!(usage["judge_models"], json!(["judge-1"]));
+    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         request_json(&agent_requests.recv().unwrap())["model"],
         "model-1"

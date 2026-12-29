@@ -4,10 +4,12 @@
 //! and an empty line is skipped.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Local, NaiveDateTime, TimeZone};
 
 use super::config::OnFailedJob;
+use crate::agent_loop_openai_compat::agent_options::{format_duration, parse_duration};
 use crate::progress::timestamp;
 
 /// The default of `max_restarts`.
@@ -79,6 +81,9 @@ pub struct Schedule {
     pub workdir: Option<PathBuf>,
     /// `max_restarts:`, the most restarts after a lost job process.
     pub max_restarts: u32,
+    /// `max_time:`, the time limit of the job from its first start, with
+    /// each restart and its second attempt. `None` sets no limit.
+    pub max_time: Option<Duration>,
     /// `on_failed_job:`, what the server does when this job fails for the
     /// first time. It overrides `on_failed_job` of the server, also with
     /// `ignore`. `None` uses the value of the server.
@@ -94,6 +99,7 @@ impl Schedule {
             at,
             workdir: None,
             max_restarts: DEFAULT_MAX_RESTARTS,
+            max_time: None,
             on_failed_job: None,
             args: Vec::new(),
         }
@@ -105,6 +111,7 @@ impl Schedule {
         let mut at = None;
         let mut workdir = None;
         let mut max_restarts = None;
+        let mut max_time = None;
         let mut on_failed_job = None;
         let mut args = None;
         for (index, line) in text.lines().enumerate() {
@@ -142,6 +149,17 @@ impl Schedule {
                         return Err(twice());
                     }
                 }
+                "max_time" => {
+                    let value = parse_duration(value).map_err(|_| {
+                        error(format!(
+                            "`max_time: {value}` is not a duration, expected a positive number \
+                             and a unit as in `90s`, `20m` or `1h`"
+                        ))
+                    })?;
+                    if max_time.replace(value).is_some() {
+                        return Err(twice());
+                    }
+                }
                 "on_failed_job" => {
                     let value = OnFailedJob::parse(value).map_err(&error)?;
                     if on_failed_job.replace(value).is_some() {
@@ -157,7 +175,7 @@ impl Schedule {
                 _ => {
                     return Err(error(format!(
                         "unknown key `{key}`, expected `at`, `workdir`, \
-                         `max_restarts`, `on_failed_job` or `args`"
+                         `max_restarts`, `max_time`, `on_failed_job` or `args`"
                     )));
                 }
             }
@@ -166,6 +184,7 @@ impl Schedule {
             at: at.ok_or("`at` is missing")?,
             workdir,
             max_restarts: max_restarts.unwrap_or(DEFAULT_MAX_RESTARTS),
+            max_time,
             on_failed_job,
             args: args.unwrap_or_default(),
         })
@@ -187,6 +206,9 @@ impl Schedule {
         }
         if self.max_restarts != DEFAULT_MAX_RESTARTS {
             text.push_str(&format!("max_restarts: {}\n", self.max_restarts));
+        }
+        if let Some(max_time) = self.max_time {
+            text.push_str(&format!("max_time: {}\n", format_duration(max_time)));
         }
         if let Some(policy) = self.on_failed_job {
             text.push_str(&format!("on_failed_job: {}\n", policy.as_str()));

@@ -1,7 +1,7 @@
 # Atama 🧑🏻‍🦲
 
 **Atama runs a workflow that you write in one markdown file, easy to read for human, easy to steer agents and scripts.** Each `##`
-heading is a task, and each bullet is a step: a shell command, an API
+heading is a task, and each bullet is an action: a shell command, an API
 call, a file action, or an AI agent. Atama runs it the same way each time. Easy to switch models without changing workflow.
 
 - Write the workflow as markdown, and keep it in git with your code.
@@ -28,7 +28,7 @@ cargo build --release
 ## A job is one markdown file
 
 The `#` heading names the job. Each `##` heading is a task, and its name is
-its ID. The bullets of a task set its steps and its rules:
+its ID. The bullets of a task set its actions and its rules:
 
 ```markdown
 # Name of the job
@@ -65,6 +65,19 @@ gpt: model=gpt-6-luna, base_url=https://api.openai.com/v1, api_key=OPENAI_API_KE
 
 # Name of the job
 ````
+
+### Anatomy of a job
+
+A job has tasks, and a task has actions. An action that runs an agent also has
+iterations and steps:
+
+![The levels of a job: job, task, action, iteration and step. A coder agent has one iteration. An autonomous agent starts another iteration when its success check fails.](docs/images/job-anatomy.svg)
+
+- A step is one request to the model and its one reply. Atama runs the tool calls of the reply before the next step.
+- An iteration is one attempt at the whole task. It ends when the agent replies without a tool call.
+- Only an `autonomous` agent can have more than one iteration. If its success checks fail, it gets the reason and tries again, up to `max_iterations=` (default 5).
+- `coder` and `summarizer` agents always have one iteration. A `claude-agent` counts turns, not iterations (see [ACTIONS.md](ACTIONS.md#agentclaude-agent)).
+- A [long loop](#long-loops) adds rounds. Each round is a new run of the agent, with a new context.
 
 ## Three examples, from simple to advanced
 
@@ -261,10 +274,10 @@ is the action type, and the other words are its parameters, for example
 | Action | What it does |
 | --- | --- |
 | `bash` | Runs a command. `bash-sandbox` runs it without network, on macOS. |
-| `api_call`, `download` | Sends an HTTP request, or saves a file from a URL. |
+| `api_call`, `download` | Sends an HTTP request, or saves a file from a URL. A download does not replace a file. |
 | `read_file`, `write_file`, `list_files` | Reads, writes or lists files. |
 | `websearch`, `tavily_search` | Searches the web with Tavily. |
-| `foreach <action>` | Runs the action once for each line of its input. |
+| `foreach <action>` | Runs the action once for each line of its input. With `on_error=continue`, an error does not stop it. |
 | `agent:<type>` | Runs an AI agent (see [Agents](#agents)). |
 | `mock`, `mock fail` | Passes the input on, or fails, for tests. |
 
@@ -380,8 +393,13 @@ An `autonomous` agent works until its success checks pass: a bash command
 (`success_check=`), criteria for a judge model (`success=`), or both. Limits
 on iterations, steps, tokens and time stop the run.
 
+When 10 minutes of `max_time=` are left, the agent gets a message to save its
+best results. At the end of the time, the task gets the status `time_up`, and
+the job goes on as after a success (see [Time limit](ACTIONS.md#time-limit)).
+
 - `guardrails=` sets rules, and a judge can block a tool call that breaks them.
 - `protect=` names paths that the agent cannot write, and the [macOS sandbox](ACTIONS.md#protected-paths) enforces it.
+- `sandbox=workdir` keeps the tools of the agent in the working directory, and its commands have no network (see [Sandbox](ACTIONS.md#sandbox)).
 - A ```` ```budget:<name> ```` block shares limits and tools between actions (see [Budget blocks](ACTIONS.md#budget-blocks)).
 
 ### Context limit
@@ -454,20 +472,31 @@ atama status --list            # One line for each run, oldest first
 ```
 
 `--interval <seconds>` changes the time between two prints of `--watch`.
-The tree shows the actions of a running or failed task, and the progress
-of each running agent:
+The tree shows the actions of a task that runs, failed or used its time, and
+the progress of their agents:
 
 ```text
 Agent demo  running  5s  (run 20261130-221559-22688)
 ├── ✓ Prepare  0s
 ├── ▶ Inspect  5s
 │   └── ▶ agent:coder (mock)  5s
-│         step 3/8  tools 2 (last: bash)
+│         step 3/8  tools 2
+│           1st read
+│           2nd bash
 │         tokens 3.6k/50k  context 190/4.0k (5%)
 └── ○ Report  next
 ```
 
-Green is succeeded (`✓`), yellow is running (`▶`) or a context at its
+If an agent has a time limit, the tree shows the elapsed time and the limit, as
+in `12m30s / 2h00m`. In a long loop, it is the limit of the whole loop. The task
+shows the limit too, if it has only this action and did not run again. In a
+`foreach`, the limit is for each item, so it is in the line of the step.
+
+The names of the tool calls are below the line of the step. After more than 10
+calls, the tree shows `...` and the last 10. In a long loop, the calls are those
+of the current round.
+
+Green is succeeded (`✓`), yellow is running (`▶`), time up (`◷`) or a context at its
 limit, red is failed (`✗`), and gray is pending (`○`), skipped (`-`) or
 not run (`·`). `NO_COLOR` turns the colors off. If `LC_ALL`, `LC_CTYPE` or
 `LANG` does not name UTF-8, the tree uses ASCII characters only.
@@ -517,7 +546,7 @@ pending tasks whose `begin_if` can still be true:
 ```
 
 A task or an action has the status `pending`, `running`, `succeeded`,
-`failed`, `skipped` or `not_run`, and a failed action has its `error`. An
+`time_up`, `failed`, `skipped` or `not_run`, and a failed action has its `error`. An
 agent action also has an `agent` object, where a field that the agent type
 does not use is `null`:
 
@@ -529,7 +558,8 @@ does not use is `null`:
   tokens of the conversation, the limit where the agent acts on it, and
   `context_window=` of the profile. `compactions` counts the summaries of
   the context.
-- `tool_calls` and `last_tool`.
+- `tool_calls`, `last_tool`, and `recent_tools`: the number of tool calls, the
+  name of the last one, and the names of the last 10, oldest first.
 - `last_check`: the last failure of a success check or of the output
   schema, on one line.
 - `time_limit_s`: `max_time=` in seconds. `session`: the session of a
@@ -537,14 +567,23 @@ does not use is `null`:
 - `round`, `max_rounds`, `stalls`, `loop_tokens` and `loop_time_limit_s`:
   the progress of a [long loop](#long-loops).
 
+An agent action also has a `usage` object: `model`, `judge_models`,
+`agent_runs`, `tokens`, `cost_cents`, and the calls of each tool in `tools`.
+These totals continue over the rounds of a long loop and the items of a
+`foreach`. `cpu` of the job is its CPU time in seconds.
+
 Atama writes the agent fields at most every 0.5 seconds. A compaction or a
 failed check writes at once.
 
 Each run also writes `events.jsonl`, with one JSON line and a timestamp
 for each change. The agent events are `compacted`, `check_failed`,
-`context_full` and `handoff`, and in a long loop `round_started`,
+`time_warning`, `time_up`, `context_full` and `handoff`, and in a long loop `round_started`,
 `round_ended` and `loop_passed`. A long loop also writes the handoff of
-each round to `handoff-<task>-<action>-<round>.md`.
+each round to `handoff-<task>-<action>-<round>.md`. An `attempt_record` event
+keeps the actions of an attempt before a retry or a restart clears them.
+
+When a job ends, the run writes `summary.json`, with the totals of all attempts
+(see [Summary of a job](JOBSERVER.md#summary-of-a-job)).
 
 </details>
 
@@ -596,6 +635,9 @@ atama jobserver ps --tree --watch
 # Follow the log of a job until it ends
 atama jobserver logs report -f
 
+# Get the time, the tokens, the tool calls and the failures of a job
+atama jobserver summary report --json
+
 # Cancel a job
 atama jobserver cancel report
 
@@ -613,10 +655,11 @@ To try the read-only commands without a server, use the sample root:
 | --- | --- |
 | `atama <job.md>`, `atama run <job.md>` | Runs a job. Flags: `--dry-run`, `--debug`, `--keep-runs <n>`. |
 | `atama status` | Shows the state of a run in this directory. Flags: `--tree`, `--watch`, `--interval`, `--run <id>`, `--list`. |
-| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--on-failed-job <value>`. |
+| `atama jobserver submit <job.md> --at <time>` | Puts a job into the queue, and prints its ID. Flags: `--workdir <dir>`, `--max-time <duration>`, `--max-restarts <n>`, `--on-failed-job <value>`. |
 | `atama jobserver list` | Lists all jobs: running, pending, done, failed and cancelled. Flags: `--json`, `--schedule`, `--limit <n>`. |
 | `atama jobserver ps [<id>]` | Shows the task and the action of each running job. Flags: `--tree`, `--json`, `--watch`, `--interval`. |
 | `atama jobserver logs <id>` | Prints the log of a job. Flags: `--follow` (`-f`), `--tail <n>`, `--all`. |
+| `atama jobserver summary <id>` | Adds up the time, the tokens, the models, the tool calls and the failures of a job. Flag: `--json` (see [Summary of a job](JOBSERVER.md#summary-of-a-job)). |
 | `atama jobserver start` | Runs the server in the foreground. Flags: `--poll`, `--max-jobs-running`, `--ignore-failed-jobs`, `--on-failed-job`, `--clean-done-job`, `--clean-cancelled-job`. |
 | `atama jobserver cancel <id>` | Moves a pending job to `cancelled/`, or stops a running job. Flag: `--no-wait`. |
 | `atama jobserver stop` | Stops the server of the root, which first cancels its running jobs. The pending jobs stay. |

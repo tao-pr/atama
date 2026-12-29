@@ -242,8 +242,26 @@ pub enum TaskStatus {
     /// The task's `begin_if` condition was not met.
     Skipped,
     Succeeded,
+    /// An `autonomous` agent of the task used its time limit, and no action
+    /// failed. The job goes on as after [`TaskStatus::Succeeded`].
+    TimeUp,
     /// The task failed, after any retries.
     Failed,
+}
+
+impl TaskStatus {
+    /// Whether the task counts as a success, for the hooks and the
+    /// `begin_if` conditions.
+    pub fn is_success(self) -> bool {
+        matches!(self, TaskStatus::Succeeded | TaskStatus::TimeUp)
+    }
+}
+
+/// What a task that did not fail passes on.
+struct TaskOutput {
+    text: String,
+    /// Whether an agent of the task used its time limit.
+    time_up: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,7 +473,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             self.report_next(reports, None);
             self.progress.task_ended(index, status, attempts);
 
-            let hook = if status == TaskStatus::Succeeded {
+            let hook = if status.is_success() {
                 &task.if_succeed
             } else {
                 &task.if_fail
@@ -516,8 +534,15 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             };
             match result {
                 Ok(output) => {
-                    self.log(format_args!("[{}] succeeded", task.id))?;
-                    return Ok((TaskStatus::Succeeded, attempt + 1, Some(output)));
+                    let (status, result) = if output.time_up {
+                        let result = "time_up: an agent used its time limit, the job goes on \
+                                      with its results";
+                        (TaskStatus::TimeUp, result)
+                    } else {
+                        (TaskStatus::Succeeded, "succeeded")
+                    };
+                    self.log(format_args!("[{}] {result}", task.id))?;
+                    return Ok((status, attempt + 1, Some(output.text)));
                 }
                 Err(message) => {
                     let line = format!("[{}] failed: {message}", task.id);
@@ -539,8 +564,9 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
         index: usize,
         task: &Task,
         input: &str,
-    ) -> io::Result<Result<String, String>> {
+    ) -> io::Result<Result<TaskOutput, String>> {
         let mut output = input.to_string();
+        let mut time_up = false;
         for (number, action) in task.actions.iter().enumerate() {
             let command = action.to_string();
             self.log(format_args!("[{}] $ {command}", task.id))?;
@@ -548,11 +574,8 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             let handle = self.progress.action(index, number);
             handle.start();
             let result = self.runner.run_reported(action, &output, &handle);
-            self.progress.action_ended(
-                index,
-                number,
-                result.as_ref().map(|_| ()).map_err(String::as_str),
-            );
+            handle.end(result.as_ref().map(|_| ()).map_err(String::as_str));
+            time_up |= handle.is_time_up();
             match result {
                 Ok(next) => {
                     for line in next.lines() {
@@ -563,7 +586,10 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
                 Err(message) => return Ok(Err(format!("`{command}`: {message}"))),
             }
         }
-        Ok(Ok(output))
+        Ok(Ok(TaskOutput {
+            text: output,
+            time_up,
+        }))
     }
 
     /// Runs the task's actions at the same time, each with `input`, and waits
@@ -578,7 +604,7 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
         index: usize,
         task: &Task,
         input: &str,
-    ) -> io::Result<Result<String, String>> {
+    ) -> io::Result<Result<TaskOutput, String>> {
         let limit = task
             .max_parallel
             .map_or(String::new(), |max| format!(", at most {max} at a time"));
@@ -593,12 +619,8 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
         let results =
             self.runner
                 .run_parallel_reported(&task.actions, input, task.max_parallel, &handles);
-        for (number, result) in results.iter().enumerate() {
-            self.progress.action_ended(
-                index,
-                number,
-                result.as_ref().map(|_| ()).map_err(String::as_str),
-            );
+        for (handle, result) in handles.iter().zip(&results) {
+            handle.end(result.as_ref().map(|_| ()).map_err(String::as_str));
         }
         let mut errors = Vec::new();
         for (action, result) in task.actions.iter().zip(results) {
@@ -618,7 +640,10 @@ impl<'a, R: ActionRunner, W: Write> Executor<'a, R, W> {
             }
         }
         if errors.is_empty() {
-            Ok(Ok(String::new()))
+            Ok(Ok(TaskOutput {
+                text: String::new(),
+                time_up: handles.iter().any(ActionProgress::is_time_up),
+            }))
         } else {
             Ok(Err(errors.join("; ")))
         }
@@ -694,10 +719,8 @@ pub fn next_tasks(job: &Job, reports: &[TaskReport], running: Option<usize>) -> 
 
 fn event_happened(status: TaskStatus, event: Event) -> bool {
     match event {
-        Event::Succeed => status == TaskStatus::Succeeded,
+        Event::Succeed => status.is_success(),
         Event::Fail => status == TaskStatus::Failed,
-        Event::SucceedOrFail | Event::Begin => {
-            matches!(status, TaskStatus::Succeeded | TaskStatus::Failed)
-        }
+        Event::SucceedOrFail | Event::Begin => status.is_success() || status == TaskStatus::Failed,
     }
 }

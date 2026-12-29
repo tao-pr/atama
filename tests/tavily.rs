@@ -4,10 +4,11 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use atama::tavily::{API_KEY_ENV, DEFAULT_BASE_URL, SearchConfig, api_key};
+use atama::tavily::{API_KEY_ENV, DEFAULT_BASE_URL, SEARCH_TIME_LIMIT, SearchConfig, api_key};
 
 /// Starts a local HTTP server that answers one request per response, in order.
 ///
@@ -262,4 +263,22 @@ fn search_fails_when_the_server_is_unreachable() {
         err.starts_with(&format!("request to `{url}/search` failed")),
         "{err}"
     );
+}
+
+#[test]
+fn a_search_without_an_answer_ends_at_its_time_limit() {
+    assert_eq!(SEARCH_TIME_LIMIT, Duration::from_secs(30));
+    // The system accepts the connection, but nothing answers.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let search = SearchConfig {
+        base_url: url.clone(),
+        ..config("rust")
+    };
+    let start = Instant::now();
+    assert_eq!(
+        search.search_within(Duration::from_millis(300)),
+        Err(format!("the search at `{url}/search` did not answer in 1s"))
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
 }

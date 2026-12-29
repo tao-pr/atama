@@ -184,7 +184,7 @@ fn rejects_invalid_configuration() {
             vec!["model=m", "base_url=http://x.test"],
             "unknown option `base_url`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, \
              `expertise=`, `max_output=`, `max_iterations=`, `max_time=`, `success_check=`, \
-             `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`",
+             `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`",
         ),
         (vec!["model=m", "task="], "option `task` has no value"),
         (vec!["model="], "option `model` has no value"),
@@ -420,7 +420,7 @@ fn rejects_invalid_summarizer_options() {
             vec!["topic=rust".into()],
             "unknown option `topic`, expected `model=`, `max_steps=`, `token_budget=`, `max_context=`, `context_threshold=`, `on_context_full=`, `max_compactions=`, `task=`, `thinking=`, `output_schema=`, \
              `expertise=`, `max_output=`, `max_iterations=`, `max_time=`, `success_check=`, \
-             `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`"
+             `guardrails=`, `success=`, `toolGuard=`, `max_violations=`, `protect=`, `sandbox=`, `budget=`, `judge_model=`, `autonomy=`, `on_ask=`"
                 .into(),
         ),
         (
@@ -518,6 +518,7 @@ fn autonomous_reads_its_options_with_defaults() {
             guard: ToolGuard::Prompt,
             max_violations: DEFAULT_MAX_VIOLATIONS,
             protect: Vec::new(),
+            sandbox: false,
             budget_name: None,
             judge_model: None,
         })
@@ -535,6 +536,7 @@ fn autonomous_reads_its_options_with_defaults() {
         "toolGuard=judge",
         "max_violations=2",
         "protect=src/**,Cargo.toml",
+        "sandbox=workdir",
     ])
     .unwrap();
     assert_eq!(config.max_steps, 7);
@@ -549,6 +551,7 @@ fn autonomous_reads_its_options_with_defaults() {
             guard: ToolGuard::Judge,
             max_violations: 2,
             protect: vec!["src/**".into(), "Cargo.toml".into()],
+            sandbox: true,
             budget_name: None,
             judge_model: None,
         })
@@ -558,13 +561,14 @@ fn autonomous_reads_its_options_with_defaults() {
         "profile: m\nmodel: model-1\nbase_url: http://x.test/v1\nmax_steps: 7\napi key: not set\n\
          max_iterations: 2\nmax_time: 90s\nsuccess_check: true\nsuccess: All tests pass.\n\
          guardrails: Do not push.\ntoolGuard: judge\nmax_violations: 2\n\
-         protect: src/**, Cargo.toml\njudge_model: not set"
+         protect: src/**, Cargo.toml\nsandbox: workdir\njudge_model: not set"
     );
     let config = autonomous(&["model=m", "success=done", "toolGuard=prompt"]).unwrap();
     assert!(
         config.summary().ends_with(
             "\nmax_time: 30m\nsuccess_check: not set\nsuccess: done\nguardrails: not set\n\
-             toolGuard: prompt\nmax_violations: 3\nprotect: not set\njudge_model: not set"
+             toolGuard: prompt\nmax_violations: 3\nprotect: not set\nsandbox: not set\n\
+             judge_model: not set"
         ),
         "{}",
         config.summary()
@@ -632,6 +636,7 @@ fn other_agents_reject_the_options_of_autonomous() {
             "toolGuard=judge",
             "max_violations=1",
             "protect=src",
+            "sandbox=workdir",
         ] {
             let key = option.split_once('=').unwrap().0;
             let err = AgentConfig::from_params(
