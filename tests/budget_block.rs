@@ -83,12 +83,14 @@ fn reads_options_lists_and_tools() {
                 max_calls: DEFAULT_MAX_CALLS,
                 max_failures: DEFAULT_MAX_FAILURES,
                 total: None,
+                max_images: 0,
             },
             ToolLimits {
                 name: "bash".into(),
                 max_calls: 40,
                 max_failures: 5,
                 total: None,
+                max_images: 0,
             },
         ])
     );
@@ -101,7 +103,7 @@ fn reads_options_lists_and_tools() {
 
 #[test]
 fn rejects_invalid_lines() {
-    let cases: [(&[&str], usize, &str); 12] = [
+    let cases: [(&[&str], usize, &str); 14] = [
         (
             &["- item"],
             0,
@@ -147,6 +149,17 @@ fn rejects_invalid_lines() {
             0,
             "unknown limit `timeout=3` of tool `bash`, expected `max_calls=<n>`, \
              `max_failures=<n>` or `max_total_calls=<n>`",
+        ),
+        (
+            &["tools:", "- bash max_images=3"],
+            0,
+            "unknown limit `max_images=3` of tool `bash`, expected `max_calls=<n>`, \
+             `max_failures=<n>` or `max_total_calls=<n>`",
+        ),
+        (
+            &["tools:", "- web_search max_images=21"],
+            0,
+            "`max_images=21` is not a number from 1 to 20",
         ),
         (
             &["tools:", "- bash max_total_calls=x"],
@@ -282,4 +295,12 @@ fn finds_the_block_that_budget_names() {
         resolve(&params(&["budget=other"]), &blocks),
         Err("budget block `other` is not defined in the job".to_string())
     );
+}
+
+#[test]
+fn web_search_can_ask_for_images() {
+    let block = parse(&["tools:", "- web_search max_images=5 max_calls=2"]).unwrap();
+    assert_eq!(block.tools.as_ref().unwrap()[0].max_images, 5);
+    let tools = block.make_tools().unwrap();
+    assert!(tools[0].description().contains("images"));
 }

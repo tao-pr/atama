@@ -33,7 +33,8 @@ use crate::agent_loop_openai_compat::tools::{
     DEFAULT_MAX_CALLS, DEFAULT_MAX_FAILURES, Limited, TOOL_NAMES, tool_by_name,
 };
 use crate::schema::{MAX_NAME_CHARS, is_name};
-use crate::tools::TotalCalls;
+use crate::tools::{TotalCalls, WebSearch};
+use crate::websearch::image_limit;
 
 /// The options of an action that a budget block can set, besides `tools`.
 pub const BLOCK_KEYS: [&str; 16] = [
@@ -82,6 +83,9 @@ pub struct ToolLimits {
     pub max_failures: u32,
     /// From `max_total_calls=`: the calls of all actions with the block.
     pub total: Option<TotalCalls>,
+    /// From `max_images=` of `web_search`: the images of each search. 0, the
+    /// default, asks for no images.
+    pub max_images: u32,
 }
 
 /// The name of a budget block from its opening fence, as in `fix-tests` from
@@ -187,7 +191,7 @@ pub fn parse_block(name: &str, lines: &[&str]) -> Result<BudgetBlock, (usize, St
 }
 
 /// Reads one item of `tools:`: `<name> [max_calls=<n>] [max_failures=<n>]
-/// [max_total_calls=<n>]`.
+/// [max_total_calls=<n>]`. `web_search` also takes `max_images=<n>`.
 fn parse_tool(item: &str) -> Result<ToolLimits, String> {
     let mut words = item.split_whitespace();
     let name = words.next().unwrap_or_default();
@@ -203,9 +207,14 @@ fn parse_tool(item: &str) -> Result<ToolLimits, String> {
         max_calls: DEFAULT_MAX_CALLS,
         max_failures: DEFAULT_MAX_FAILURES,
         total: None,
+        max_images: 0,
     };
     for word in words {
         let (key, value) = word.split_once('=').unwrap_or((word, ""));
+        if key == "max_images" && name == "web_search" {
+            tool.max_images = image_limit(value)?;
+            continue;
+        }
         if !["max_calls", "max_failures", "max_total_calls"].contains(&key) {
             return Err(format!(
                 "unknown limit `{word}` of tool `{name}`, expected `max_calls=<n>`, \
@@ -246,7 +255,10 @@ impl BudgetBlock {
     pub fn make_tools(&self) -> Option<Vec<Box<dyn Tool>>> {
         let tools = self.tools.as_ref()?;
         let tools = tools.iter().map(|limits| -> Box<dyn Tool> {
-            let tool = tool_by_name(&limits.name).expect("parse_tool accepts only known tools");
+            let tool = match limits.max_images {
+                0 => tool_by_name(&limits.name).expect("parse_tool accepts only known tools"),
+                most => Box::new(WebSearch::default().with_images(most)),
+            };
             let limited = Limited::new(tool, Some(limits.max_calls), Some(limits.max_failures));
             Box::new(limited.total(limits.total.clone()))
         });

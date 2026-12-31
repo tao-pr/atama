@@ -126,6 +126,63 @@ fn fetch_content_asks_for_markdown_pages() {
 }
 
 #[test]
+fn max_images_asks_for_images_and_keeps_only_the_image_search() {
+    let body = json!({
+        "query": "rust",
+        "images": [
+            {"url": "https://i.test/1.jpg", "description": "A crab"},
+            {"url": "https://i.test/2.jpg", "description": "A gear"},
+            {"url": "https://i.test/3.jpg", "description": "A book"},
+        ],
+        "results": [{"title": "Rust", "url": "https://r.test", "images": [{"url": "https://r.test/logo.png"}]}],
+    });
+    let (url, searches) = serve(vec![
+        (200, body.to_string()),
+        (200, "<html>busy</html>".to_string()),
+    ]);
+    let options = options(&format!("websearch topic=rust max_images=2 base_url={url}"));
+
+    let found: Value = serde_json::from_str(&options.search(&tavily_env, None).unwrap()).unwrap();
+    assert_eq!(
+        found,
+        json!({
+            "query": "rust",
+            "images": [
+                {"url": "https://i.test/1.jpg", "description": "A crab"},
+                {"url": "https://i.test/2.jpg", "description": "A gear"},
+            ],
+            "results": [{"title": "Rust", "url": "https://r.test"}],
+        })
+    );
+    assert_eq!(
+        request_json(&searches.recv().unwrap()),
+        json!({
+            "query": "rust",
+            "max_results": DEFAULT_MAX_RESULTS,
+            "include_images": true,
+            "include_image_descriptions": true,
+        })
+    );
+    // Text that is not JSON stays as it is.
+    assert_eq!(
+        options.search(&tavily_env, None),
+        Ok("<html>busy</html>".to_string())
+    );
+}
+
+#[test]
+fn max_images_is_a_number_from_1_to_20() {
+    for value in ["0", "21", "-1", "many", ""] {
+        let error = format!("websearch topic=rust max_images={value}")
+            .parse::<Actor>()
+            .unwrap_err();
+        assert!(error.contains("max_images"), "{error}");
+    }
+    let line = "websearch topic=rust max_images=5";
+    assert_eq!(line.parse::<Actor>().unwrap().to_string(), line);
+}
+
+#[test]
 fn debug_writes_the_options_and_the_response() {
     let (url, _searches) = serve(vec![(200, search_response())]);
     let options = options(&format!(
@@ -145,7 +202,7 @@ fn debug_writes_the_options_and_the_response() {
         String::from_utf8(out).unwrap(),
         format!(
             "=== websearch options ===\ntopic: rust\nmax_results: 2\nfetch_content: false\n\
-             base_url: {url}\n=== websearch response ===\n{pretty}\n"
+             max_images: 0\nbase_url: {url}\n=== websearch response ===\n{pretty}\n"
         )
     );
 }

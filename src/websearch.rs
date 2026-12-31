@@ -20,7 +20,15 @@ pub const DEFAULT_MAX_RESULTS: u32 = 5;
 /// at most 20.
 pub const MAX_SEARCH_RESULTS: u32 = 20;
 /// Options of a `websearch` action.
-pub const OPTION_KEYS: [&str; 4] = ["topic", "max_results", "fetch_content", "base_url"];
+pub const OPTION_KEYS: [&str; 5] = [
+    "topic",
+    "max_results",
+    "fetch_content",
+    "max_images",
+    "base_url",
+];
+/// Most images that a search can keep.
+pub const MAX_SEARCH_IMAGES: u32 = 20;
 
 /// The options of a `websearch` action: what it searches for, how many
 /// results it asks for, whether it also gets the page of each result, and
@@ -35,6 +43,9 @@ pub struct WebSearchOptions {
     /// Whether the search also gets the content of each result page, as
     /// markdown, from `fetch_content=<true|false>`. The default is `false`.
     pub fetch_content: bool,
+    /// Most images of the image search to keep, from `max_images=<n>`. The
+    /// default is 0: the search asks for no images.
+    pub max_images: u32,
     /// Base URL of the Tavily API, from `base_url=<url>`. The default is
     /// [`tavily::DEFAULT_BASE_URL`].
     pub base_url: String,
@@ -42,15 +53,18 @@ pub struct WebSearchOptions {
 
 impl WebSearchOptions {
     /// Reads the options from the values of `topic=`, `max_results=`,
-    /// `fetch_content=` and `base_url=`, if the action sets them.
+    /// `fetch_content=`, `max_images=` and `base_url=`, if the action sets
+    /// them.
     ///
     /// Fails if `max_results` is not a number from 1 to
-    /// [`MAX_SEARCH_RESULTS`], `fetch_content` is not `true` or `false`, or
-    /// there is no topic.
+    /// [`MAX_SEARCH_RESULTS`], `fetch_content` is not `true` or `false`,
+    /// `max_images` is not a number from 1 to [`MAX_SEARCH_IMAGES`], or there
+    /// is no topic.
     pub fn from_values(
         topic: Option<String>,
         max_results: Option<String>,
         fetch_content: Option<String>,
+        max_images: Option<String>,
         base_url: Option<String>,
     ) -> Result<Self, String> {
         let max_results = match max_results {
@@ -70,12 +84,14 @@ impl WebSearchOptions {
                 return Err(format!("`fetch_content={value}` is not `true` or `false`"));
             }
         };
+        let max_images = max_images.map_or(Ok(0), |value| image_limit(&value))?;
         let topic =
             topic.ok_or("`websearch` needs a topic, as in `topic=\"latest Rust release\"`")?;
         Ok(WebSearchOptions {
             topic,
             max_results,
             fetch_content,
+            max_images,
             base_url: base_url.unwrap_or_else(|| tavily::DEFAULT_BASE_URL.to_string()),
         })
     }
@@ -83,13 +99,14 @@ impl WebSearchOptions {
     /// The options for debug output, one `name: value` line each.
     pub fn summary(&self) -> String {
         format!(
-            "topic: {}\nmax_results: {}\nfetch_content: {}\nbase_url: {}",
-            self.topic, self.max_results, self.fetch_content, self.base_url
+            "topic: {}\nmax_results: {}\nfetch_content: {}\nmax_images: {}\nbase_url: {}",
+            self.topic, self.max_results, self.fetch_content, self.max_images, self.base_url
         )
     }
 
     /// Sends one Tavily search for the topic, and returns the response body
-    /// exactly as Tavily sends it. `env` returns the value of an environment
+    /// exactly as Tavily sends it. Only with `max_images`, the body changes
+    /// (see [`keep_images`]). `env` returns the value of an environment
     /// variable, or `None` if it is not set.
     ///
     /// The search asks for `max_results` results. If `fetch_content` is
@@ -129,13 +146,46 @@ impl WebSearchOptions {
             topic: None,
             include_answer: None,
             include_raw_content: self.fetch_content.then(|| "markdown".to_string()),
+            include_images: self.max_images > 0,
         };
-        let body = search.search_within(limit)?;
+        let mut body = search.search_within(limit)?;
+        if self.max_images > 0 {
+            body = keep_images(&body, self.max_images);
+        }
         if let Some(out) = debug {
             let _ = writeln!(out, "=== websearch response ===\n{}", pretty_json(&body));
         }
         Ok(body)
     }
+}
+
+/// Reads the value of `max_images=`.
+pub fn image_limit(value: &str) -> Result<u32, String> {
+    value
+        .parse()
+        .ok()
+        .filter(|n| (1..=MAX_SEARCH_IMAGES).contains(n))
+        .ok_or_else(|| {
+            format!("`max_images={value}` is not a number from 1 to {MAX_SEARCH_IMAGES}")
+        })
+}
+
+/// The response body with at most `most` images of the image search, and
+/// without the images of the result pages: those are often logos, and they
+/// make the response long. Text that is not a JSON object stays as it is.
+pub fn keep_images(body: &str, most: u32) -> String {
+    let Ok(Value::Object(mut data)) = serde_json::from_str::<Value>(body) else {
+        return body.to_string();
+    };
+    if let Some(Value::Array(images)) = data.get_mut("images") {
+        images.truncate(most as usize);
+    }
+    if let Some(Value::Array(results)) = data.get_mut("results") {
+        for result in results.iter_mut().filter_map(Value::as_object_mut) {
+            result.remove("images");
+        }
+    }
+    Value::Object(data).to_string()
 }
 
 /// JSON text as pretty JSON. Text that is not JSON stays as it is.

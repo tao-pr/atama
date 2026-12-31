@@ -146,7 +146,7 @@ of the directory is outside the working directory.
 
 ### `web_search`
 
-Searches the web with Tavily, and returns the response JSON unchanged. It
+Searches the web with Tavily, and returns the response JSON. It
 runs the same code as the [`websearch`](ACTIONS.md#websearch) action, but
 it does not get the content of the result pages, so that the result stays
 short.
@@ -155,6 +155,13 @@ short.
 | --- | --- | --- |
 | `query` | Yes | What to search for. |
 | `max_results` | No | The most results, from 1 to 20. The default is 5. |
+
+The response is unchanged, except with `max_images=<n>` in the `tools:` of a
+budget block, as in `- web_search max_images=5`. Then each response also has
+at most `n` images (1 to 20) of the image search, each one with its address
+and a description. The images of the result pages are not in the response,
+because they are often logos. The model cannot change this limit. Images cost
+no more credits.
 
 The tool needs the Tavily API key in the `TAVILY_API_KEY` environment
 variable. If it is not set, the call fails, and the model gets the error.
