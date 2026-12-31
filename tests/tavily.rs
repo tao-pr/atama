@@ -84,6 +84,7 @@ fn reads_the_query_and_the_defaults() {
             topic: None,
             include_answer: None,
             include_raw_content: None,
+            include_images: false,
         }
     );
 }

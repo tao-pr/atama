@@ -91,6 +91,9 @@ impl fmt::Display for Actor {
                 if options.fetch_content {
                     write!(f, " fetch_content=true")?;
                 }
+                if options.max_images != 0 {
+                    write!(f, " max_images={}", options.max_images)?;
+                }
                 if options.base_url != tavily::DEFAULT_BASE_URL {
                     write!(f, " base_url={}", options.base_url)?;
                 }

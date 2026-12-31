@@ -23,6 +23,9 @@ type Env = Box<dyn Fn(&str) -> Option<String>>;
 pub struct WebSearch {
     base_url: String,
     env: Env,
+    /// Most images of each search, from `max_images=` of a budget block. 0:
+    /// the search asks for no images.
+    max_images: u32,
     /// The end of the time limit of the run, if set.
     deadline_time: Option<Instant>,
 }
@@ -45,8 +48,16 @@ impl WebSearch {
         WebSearch {
             base_url: base_url.into(),
             env: Box::new(env),
+            max_images: 0,
             deadline_time: None,
         }
+    }
+
+    /// The same tool, but each result also has at most `most` images with
+    /// their addresses and descriptions.
+    pub fn with_images(mut self, most: u32) -> Self {
+        self.max_images = most;
+        self
     }
 }
 
@@ -56,6 +67,11 @@ impl Tool for WebSearch {
     }
 
     fn description(&self) -> &str {
+        if self.max_images > 0 {
+            return "Searches the web and returns the results as JSON: the title, the URL and a \
+                    short extract of each result page, and images with their URL and a \
+                    description. Use it to find facts that are not in the files.";
+        }
         "Searches the web and returns the results as JSON: the title, the URL and a short \
          extract of each result page. Use it to find facts that are not in the files."
     }
@@ -104,6 +120,7 @@ impl Tool for WebSearch {
             topic: query,
             max_results,
             fetch_content: false,
+            max_images: self.max_images,
             base_url: self.base_url.clone(),
         };
         let mut limit = tavily::SEARCH_TIME_LIMIT;

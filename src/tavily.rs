@@ -39,6 +39,8 @@ pub struct SearchConfig {
     /// the content of its page, and in which format. Tavily uses its
     /// default if not set.
     pub include_raw_content: Option<String>,
+    /// Whether the response also has images with a description of each one.
+    pub include_images: bool,
 }
 
 impl SearchConfig {
@@ -111,6 +113,7 @@ impl SearchConfig {
             topic,
             include_answer,
             include_raw_content,
+            include_images: false,
         })
     }
 
@@ -137,6 +140,10 @@ impl SearchConfig {
             if let Some(value) = value {
                 body.insert(key.into(), flag_value(value));
             }
+        }
+        if self.include_images {
+            body.insert("include_images".into(), json!(true));
+            body.insert("include_image_descriptions".into(), json!(true));
         }
         Value::Object(body)
     }

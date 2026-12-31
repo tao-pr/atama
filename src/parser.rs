@@ -26,7 +26,7 @@
 //!     [`DownloadOptions`].
 //!   - `tavily_search [options...] [query...]` is [`Actor::TavilySearch`].
 //!   - `websearch topic=<text> [max_results=<n>] [fetch_content=<true|false>]
-//!     [base_url=<url>]` is [`Actor::WebSearch`].
+//!     [max_images=<n>] [base_url=<url>]` is [`Actor::WebSearch`].
 //!   - `read_file [path] [sandbox=workdir]` is [`Actor::ReadFile`]. A path with spaces is in
 //!     quotes. Without a path, the action reads the path from its input.
 //!   - `list_files [dir=<path>] [pattern=<glob>]` is [`Actor::ListFiles`].
@@ -1120,6 +1120,7 @@ impl FromStr for Actor {
                     options.remove("topic"),
                     options.remove("max_results"),
                     options.remove("fetch_content"),
+                    options.remove("max_images"),
                     options.remove("base_url"),
                 )?))
             }

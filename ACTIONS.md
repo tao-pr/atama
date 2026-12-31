@@ -194,19 +194,20 @@ A server that sends `application/octet-stream` for a PDF file does not pass
 ## `websearch`
 
 ```text
-websearch topic="<text>" [max_results=<n>] [fetch_content=<true|false>] [base_url=<url>]
+websearch topic="<text>" [max_results=<n>] [fetch_content=<true|false>] [max_images=<n>] [base_url=<url>]
 ```
 
 Searches one topic with the
 [Tavily search API](https://docs.tavily.com/documentation/api-reference/endpoint/search).
-The output is the Tavily response JSON, unchanged. The action ignores its
-input and asks no model.
+The output is the Tavily response JSON, unchanged, except with `max_images=`.
+The action ignores its input and asks no model.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
 | `topic="<text>"` | Yes | What to search for. |
 | `max_results=<n>` | No | The number of results, from 1 to 20. The default is 5. |
 | `fetch_content=<true\|false>` | No | If `true`, each result also has its page as markdown, in `raw_content`. The default is `false`. |
+| `max_images=<n>` | No | Also asks for images with descriptions, and keeps at most `n` images of the image search, from 1 to 20. The images of the result pages are removed. Without it, the search asks for no images. |
 | `base_url=<url>` | No | The server. The default is `https://api.tavily.com`. |
 
 Before you run the action, set your Tavily API key:
@@ -835,6 +836,8 @@ of the action replaces the same option of the block. The action still needs
 | `max_calls=<n>` | 50 | The calls of one run of an agent. |
 | `max_failures=<n>` | 10 | The failed calls of one run of an agent. |
 | `max_total_calls=<n>` | No limit | The calls of all actions that use the block, in one run of the job. |
+
+`web_search` also takes `max_images=<n>`: see [TOOLS.md](TOOLS.md#web_search).
 
 At a limit, the model no longer sees the tool, and the agent goes on with its
 other tools.

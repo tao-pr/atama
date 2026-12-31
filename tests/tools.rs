@@ -548,6 +548,26 @@ fn web_search_sends_max_results() {
 }
 
 #[test]
+fn web_search_with_images() {
+    let body = json!({
+        "images": [{"url": "https://i.test/1.jpg"}, {"url": "https://i.test/2.jpg"}],
+        "results": [{"url": "https://r.test", "images": []}],
+    });
+    let (url, requests) = serve(vec![(200, body.to_string())]);
+    let mut tool = WebSearch::new(url, tavily_env).with_images(1);
+    assert!(tool.description().contains("images"));
+    let found: Value =
+        serde_json::from_str(&tool.call(&json!({"query": "rust"})).unwrap()).unwrap();
+    assert_eq!(
+        found,
+        json!({"images": [{"url": "https://i.test/1.jpg"}], "results": [{"url": "https://r.test"}]})
+    );
+    let sent = request_json(&requests.recv().unwrap());
+    assert_eq!(sent["include_images"], true);
+    assert_eq!(sent["include_image_descriptions"], true);
+}
+
+#[test]
 fn web_search_rejects_invalid_arguments() {
     // No request reaches a server, because the arguments are checked first.
     let mut tool = WebSearch::new(closed_url(), tavily_env);
